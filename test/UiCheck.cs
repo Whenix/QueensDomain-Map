@@ -45,8 +45,11 @@ class UiCheck {
             layer.PerformClick();
             if(!xmap.ThisFloorOnly || !small.ThisFloorOnly || !layer.Text.StartsWith("查看本层"))throw new Exception("Layer button failed");
             float height=xmap.FloorZ;
-            Call("All");
-            if(!xmap.ThisFloorOnly || xmap.FloorZ!=height)throw new Exception("Overview changed layers");
+            var panel=m.Controls.OfType<Panel>().Single(c=>c.Dock==DockStyle.Left);
+            void Click(string name)=>panel.Controls.OfType<Button>().Single(b=>b.Text==name).PerformClick();
+            Click("查看全图");
+            if(!canvas.WholeMap || xmap.Scale>=1 || !xmap.ThisFloorOnly || xmap.FloorZ!=height)
+                throw new Exception("World map failed to fit or changed layers");
             layer.PerformClick();
             if(xmap.ThisFloorOnly || small.ThisFloorOnly || !layer.Text.StartsWith("自动分层"))throw new Exception("Two-mode cycle failed");
             var lab=w.Locations["AI_Ossi_Save"].Point;
@@ -55,13 +58,14 @@ class UiCheck {
             xmap.Player=new Pose(0,0,0,0){Point=lab+new Vector3(0,0,.9f)};
             canvas.Recenter(lab,Canvas.HomeZoom,true);
             Mouse("OnMouseWheel",250,300,-3600);
-            if(xmap.Scale<2.5f || xmap.FloorZ!=lab.Z)throw new Exception("Scrolled out to empty world");
+            if(xmap.Scale>=1 || xmap.FloorZ!=lab.Z)throw new Exception("Zoom locked to local frame");
+            canvas.Recenter(lab,Canvas.HomeZoom,true);
             Mouse("OnMouseDown",200,100);Mouse("OnMouseMove",340,190);Mouse("OnMouseUp",340,190);
             var pan=xmap.Center;
             canvas.TrackFloor(lab.Z+1);
             if(xmap.FloorZ!=lab.Z+1 || xmap.Center!=pan)throw new Exception("Pan froze the live height");
             canvas.TrackFloor(lab.Z);
-            Call("All");
+            Click("本层全图");
             using(var pic=new Bitmap(canvas.Width,canvas.Height))using(var g=Graphics.FromImage(pic)){
                 xmap.Draw(g,pic.Size);
                 if(!canvas.Overview || !xmap.Hits.Any(h=>h.mark==gate))throw new Exception("Gate missing in lab overview");
@@ -78,7 +82,6 @@ class UiCheck {
             xmap.Player=p;
             Call("Home");
             if(!canvas.Follow)throw new Exception("Home failed");
-            var panel=m.Controls.OfType<Panel>().Single(c=>c.Dock==DockStyle.Left);
             var keep=(CheckBox)panel.Controls["KeepTrail"];
             if(keep.Checked || !keep.Visible)throw new Exception("Unexpected retention default");
             keep.Checked=true;
@@ -177,6 +180,7 @@ class UiCheck {
         Circle("round",316,p);
         Circle("camp",316,new Pose(4800,2450,360,223));
         Circle("lab",316,new Pose(-58700,6230,-32770,25));
+        Circle("landing",316,new Pose(-52010,17175,-34200,172));
         Circle("compact",207,p);
         Call("Fold",false); if(m.Visible)throw new Exception("Fold failed");
         var ov=new Overlay(a1){Opacity=0};

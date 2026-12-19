@@ -10,8 +10,12 @@ using V=Vector3;
 enum Surface : byte { Unknown, Stone, Tile, Earth, Sand, Timber, Metal, Carpet, Water }
 
 sealed partial class World {
+    // Broad metal tops (pipes, jump platforms) may have collision but no navigation polygon.
+    // Keep these out of the routing graph and index them by centre for the detailed views.
+    readonly Dictionary<(int,int),List<Face>> Metal=new Dictionary<(int,int),List<Face>>();
+    const int MetalCell=10;
+
     // Match the centre of each walkable polygon to the surface directly beneath it.
-    // Collision triangles are used at load time only. No texture files or polygons are exported.
     void ReadSurfaces(GamePak pak) {
         var cache=new Dictionary<string,Surface>();
         var cells=new Dictionary<(int,int),List<int>>();
@@ -29,6 +33,13 @@ sealed partial class World {
             int left=Cell(Math.Min(a.X,Math.Min(b.X,c.X))),right=Cell(Math.Max(a.X,Math.Max(b.X,c.X)));
             int top=Cell(Math.Min(a.Y,Math.Min(b.Y,c.Y))),bottom=Cell(Math.Max(a.Y,Math.Max(b.Y,c.Y)));
             if(right-left>80 || bottom-top>80)return;
+            if(material==Surface.Metal && n.Z>=.12f && n.Z*n.Z>=.45f*n.LengthSquared() &&
+               right-left<=4 && bottom-top<=4) {
+                var center=(a+b+c)/3;
+                var cell=((int)Math.Floor(center.X/MetalCell),(int)Math.Floor(center.Y/MetalCell));
+                if(!Metal.TryGetValue(cell,out var faces))Metal[cell]=faces=new List<Face>();
+                faces.Add(new Face{Center=center,Corners=new[]{a,b,c},Material=material});
+            }
             for(int x=left;x<=right;x++)for(int y=top;y<=bottom;y++) {
                 if(!cells.TryGetValue((x,y),out var list))continue;
                 foreach(int index in list) {

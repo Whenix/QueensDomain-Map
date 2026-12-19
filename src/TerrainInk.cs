@@ -12,21 +12,28 @@ sealed class TerrainInk {
         Color.FromArgb(119,148,121), Color.FromArgb(188,164,122), Color.FromArgb(160,132,101),
         Color.FromArgb(113,146,154), Color.FromArgb(162,112,97), Color.FromArgb(75,132,141)
     };
-    public const int Steps=48;
+    // Quarter-metre buckets nearby, metre buckets farther away. No lower height cutoff.
+    public const int Steps=1060;
+    public const float DetailZoom=1.4f;
+    public static int Depth(float dz,bool only) {
+        float d=Math.Abs(dz);
+        if(only && d>Floors.SameFloor)d+=Math.Min(45,(d-Floors.SameFloor)*9);
+        else if(dz>3)d+=Math.Min(14,(dz-3)*1.5f);
+        return d<=12?(int)(d*4+.5f):Math.Min(Steps,36+(int)(d+.5f));
+    }
     static readonly Color[,] fill=new Color[colors.Length,Steps+1];
-    static readonly Pen[] edge=new Pen[Steps+1];
+    static readonly Pen[] edge=new Pen[24];
     static readonly float[] light=new float[Steps+1];
     static Color Shade(Color color,float value) {
         int Mix(int a,int b)=>(int)Math.Round(a+(b-a)*value);
-        var bg=MapArt.Sea;
+        var bg=Color.FromArgb(23,44,60);
         return Color.FromArgb(Mix(bg.R,color.R),Mix(bg.G,color.G),Mix(bg.B,color.B));
     }
     static TerrainInk() {
         for(int depth=0;depth<=Steps;depth++) {
-            float t=Math.Max(0,(depth-12f)/(Steps-12f));
-            float value=light[depth]=1-t*t*(3-2*t);
-            int opacity=Math.Min(228,Math.Max(0,(24-depth)*19));
-            edge[depth]=new Pen(Color.FromArgb(opacity,207,210,181),1.2f);
+            float metres=depth<=48?depth*.25f:depth-36;
+            float value=light[depth]=.17f+.83f/(1+Math.Max(0,metres-3)*.115f);
+            if(depth<edge.Length)edge[depth]=new Pen(Color.FromArgb(Math.Min(228,(24-depth)*19),207,210,181),1.2f);
             for(int s=0;s<colors.Length;s++)fill[s,depth]=Shade(colors[s],value);
         }
     }
@@ -82,7 +89,7 @@ sealed class TerrainInk {
         vertices[n++]=new Vertex(art.Screen(face.Center),scale,Fill(face.Material,depth));
         for(int i=0;i<length;i++) {
             var p=face.Corners[i];
-            int d=Math.Min(Steps,(int)(Math.Abs(p.Z-art.FloorZ)*4+.5f));
+            int d=Depth(p.Z-art.FloorZ,art.ThisFloorOnly);
             var c=face.CornerColors==null?Fill(face.Material,d):Shade(face.CornerColors[i],light[d]);
             vertices[n++]=new Vertex(art.Screen(p),scale,c);
         }

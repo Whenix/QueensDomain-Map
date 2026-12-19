@@ -93,8 +93,11 @@ sealed class Overlay:Form {
 sealed class Canvas:Control {
     public readonly MapArt Art;
     public Action<string> Hint;
-    public bool Follow {get;private set;}=true;
-    public bool Overview {get;private set;}
+    enum Frame { Player, Manual, Floor, World }
+    Frame mode;
+    public bool Follow=>mode==Frame.Player;
+    public bool Overview=>mode==Frame.Floor;
+    public bool WholeMap=>mode==Frame.World;
     public bool Preview=>landmark.HasValue;
     public const float HomeZoom=5.25f;
     V? landmark;
@@ -109,8 +112,8 @@ sealed class Canvas:Control {
         if(Art.Player!=null && ClientSize.Width>0 && ClientSize.Height>0)Art.Draw(e.Graphics,ClientSize);
     }
     public void Recenter(V position,float zoom,bool track) {
-        Overview=false;landmark=track?(V?)null:position;
-        Follow=track;Art.Center=position;Art.FloorZ=position.Z;Art.Scale=zoom;
+        mode=track?Frame.Player:Frame.Manual;landmark=track?(V?)null:position;
+        Art.Center=position;Art.FloorZ=position.Z;Art.Scale=zoom;
         Invalidate();
     }
     V FloorAnchor {
@@ -118,14 +121,21 @@ sealed class Canvas:Control {
     }
     public void ShowFloor() {
         framedFrom=FloorAnchor;
-        var frame=Floors.Frame(Art.Route,framedFrom,Art.Band,ClientSize);
+        var frame=Floors.Frame(Art.Route,framedFrom,Art.ThisFloorOnly,ClientSize);
         Art.Center=frame.center;Art.Scale=frame.zoom;
-        Follow=false;Overview=true;Invalidate();
+        mode=Frame.Floor;Invalidate();
+    }
+    public void ShowWorld() {
+        framedFrom=FloorAnchor;
+        var frame=Floors.WorldFrame(Art.World,Art.FloorZ,ClientSize);
+        Art.Center=frame.center;Art.Scale=frame.zoom;
+        mode=Frame.World;Invalidate();
     }
     public void TrackFloor(float height) {
         // Dragging detaches the camera in XY only. A deliberately selected landmark keeps its own Z.
         if(landmark.HasValue)return;
         Art.FloorZ=height;
+        if(WholeMap)return;
         if(Follow){Art.Center=Art.Player.Point;return;}
         if(Math.Abs(framedFrom.Z-height)<=2.5f && V.DistanceSquared(framedFrom,FloorAnchor)<=900)return;
         if(Overview) {if(Visible)ShowFloor();}
@@ -139,7 +149,7 @@ sealed class Canvas:Control {
             int dx=e.X-origin.X,dy=e.Y-origin.Y;
             if(Math.Abs(dx)+Math.Abs(dy)<4 && !moved)return;
             if(!moved)framedFrom=FloorAnchor;
-            moved=true;Follow=false;Overview=false;Cursor=Cursors.SizeAll;Art.Center=initial-new V(dx/Art.Scale,dy/Art.Scale,0);Invalidate();
+            moved=true;mode=Frame.Manual;Cursor=Cursors.SizeAll;Art.Center=initial-new V(dx/Art.Scale,dy/Art.Scale,0);Invalidate();
             return;
         }
         var m=Art.Hit(e.Location);
@@ -155,7 +165,7 @@ sealed class Canvas:Control {
         if(moved || Art.Player==null)return;
         if(e.Button==MouseButtons.Right) Art.Route.Set(null);
         else if(e.Button==MouseButtons.Left) {
-            var target=Art.Hit(e.Location)?.Point??Art.Route.Snap(Art.Position(e.Location),Art.Band);
+            var target=Art.Hit(e.Location)?.Point??Art.Route.Snap(Art.Position(e.Location),Art.ThisFloorOnly,Art.Scale>TerrainInk.DetailZoom);
             if(ModifierKeys.HasFlag(Keys.Control))Art.Trail.Pin(target);
             else {Art.Route.Set(target);Art.Route.Update(Art.Player.Point);}
         }
@@ -163,13 +173,10 @@ sealed class Canvas:Control {
     }
     protected override void OnMouseWheel(MouseEventArgs e) {
         var point=Art.Position(e.Location);
-        float zoom=Math.Min(50,Art.Scale*(float)Math.Pow(1.24,e.Delta/120.0));
-        if(e.Delta<0 && zoom<4 && Art.Player!=null) {
-            float limit=Math.Min(4,Floors.Frame(Art.Route,FloorAnchor,Art.Band,ClientSize).zoom*.75f);
-            zoom=Math.Max(zoom,Math.Min(limit,Art.Scale));
-        }
+        float zoom=Math.Max(.12f,Math.Min(50,Art.Scale*(float)Math.Pow(1.24,e.Delta/120.0)));
         if(zoom==Art.Scale)return;
-        Overview=false;Art.Scale=Math.Max(.19f,zoom);
+        if(!Follow){framedFrom=FloorAnchor;mode=Frame.Manual;}
+        Art.Scale=zoom;
         if(!Follow || !Art.Live)Art.Center+=point-Art.Position(e.Location);
         Invalidate();
     }
@@ -263,7 +270,10 @@ sealed class Explorer:Form {
         source=LabelAt("",57,26,Green,13);
         place=LabelAt("",83,32,White,15,true);
         stats=LabelAt("",114,26,Muted,13);
-        Btn("回到位置",19,151,110,()=>Home()); Btn("本层全图",138,151,110,All);
+        var viewFont=new Font(Font.FontFamily,12,FontStyle.Regular,GraphicsUnit.Pixel);
+        Btn("回到位置",19,151,73,Home).Font=viewFont;
+        Btn("本层全图",97,151,73,map.ShowFloor).Font=viewFont;
+        Btn("查看全图",175,151,73,map.ShowWorld).Font=viewFont;
         LabelAt("地标定位",202,24,Gold,13,true);
         locations=new ComboBox {Location=new Point(19,231),Width=229,DropDownStyle=ComboBoxStyle.DropDownList,
             DrawMode=DrawMode.OwnerDrawFixed,ItemHeight=25,DropDownWidth=330,FlatStyle=FlatStyle.Flat,BackColor=Ink,ForeColor=White};
@@ -380,9 +390,9 @@ sealed class Explorer:Form {
         legend.Paint+=(o,e)=>{
             var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
             Symbol(g,Kind.Crystal,true,11,14,7);Symbol(g,Kind.Gate,true,111,14,7);
-            TextRenderer.DrawText(g,"晶石碑",legend.Font,new Point(24,5),White);
-            TextRenderer.DrawText(g,"飞翼祭坛",legend.Font,new Point(125,5),White);
-            TextRenderer.DrawText(g,"实心表示已到访，绿线表示足迹",legend.Font,new Point(0,31),Muted);
+            TextRenderer.DrawText(g,"晶石碑",legend.Font,new Point(24,5),CrystalBlue);
+            TextRenderer.DrawText(g,"飞翼祭坛",legend.Font,new Point(125,5),Jade);
+            TextRenderer.DrawText(g,"亮心表示已到访，绿线表示足迹",legend.Font,new Point(0,31),Muted);
         };
         Sync();
         large.Player=mini.Player=new Pose(3871,-1723,145,0);
@@ -406,6 +416,7 @@ sealed class Explorer:Form {
         overlay.Hide();Bounds=area;
         if(map.Follow || map.Preview)Home();
         else if(map.Overview)map.ShowFloor();
+        else if(map.WholeMap)map.ShowWorld();
         Show();SetForegroundWindow(Handle);Activate();map.Focus();
     }
     void BeginTrack(V start) {
@@ -441,7 +452,6 @@ sealed class Explorer:Form {
         large.ThisFloorOnly=mini.ThisFloorOnly;
         map.Recenter(large.Player.Point,Canvas.HomeZoom,true);large.FloorZ=ground;Sync();
     }
-    void All()=>map.ShowFloor();
     void Layer(){
         large.ThisFloorOnly=mini.ThisFloorOnly=!large.ThisFloorOnly;
         if(map.Overview)map.ShowFloor();

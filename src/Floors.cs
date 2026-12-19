@@ -10,12 +10,19 @@ sealed class Floors {
     int direction,frames;
     bool initialized,following;
 
-    // Fit the walkable patch under the player, not distant rooms at the same altitude.
-    public static (Vector3 center,float zoom) Frame(Route route,Vector3 anchor,float band,Size viewport) {
+    public const float SameFloor=2.5f;
+    public const float Headroom=12;
+    // Focus controls labels, trails and framing. Out-of-focus terrain still supplies context.
+    public static bool Visible(float dz,bool only)=>only?Math.Abs(dz)<=SameFloor:dz<=Headroom;
+    public static int Layer(float dz,bool only)=>Math.Abs(dz)<=SameFloor?0:Visible(dz,only)?1:-1;
+
+    // Fit just the connected neighbourhood. A long descent should not shrink the local view.
+    public static (Vector3 center,float zoom) Frame(Route route,Vector3 anchor,bool only,Size viewport) {
         var faces=route.World.Ground;
         var low=anchor;var high=anchor;
         int start=route.Nearest(anchor);
-        if(start>=0 && Math.Abs(faces[start].Center.Z-anchor.Z)<=band) {
+        bool Local(int i)=>Math.Abs(faces[i].Center.Z-anchor.Z)<=(only?SameFloor:Headroom);
+        if(start>=0 && Local(start)) {
             var seen=new HashSet<int>{start};
             var queue=new Queue<int>();
             queue.Enqueue(start);
@@ -25,7 +32,7 @@ sealed class Floors {
                     low=Vector3.Min(low,v);high=Vector3.Max(high,v);
                 }
                 foreach(var edge in face.Next)
-                    if(seen.Add(edge.index) && Math.Abs(faces[edge.index].Center.Z-anchor.Z)<=band)
+                    if(seen.Add(edge.index) && Local(edge.index))
                         queue.Enqueue(edge.index);
             }
         }
@@ -34,6 +41,16 @@ sealed class Floors {
         float width=Math.Max(80,high.X-low.X+24),height=Math.Max(80,high.Y-low.Y+24);
         float fit=Math.Min(Math.Max(1,viewport.Width-48)/width,Math.Max(1,viewport.Height-48)/height);
         return (center,Math.Max(.19f,Math.Min(10,fit)));
+    }
+
+    public static (Vector3 center,float zoom) WorldFrame(World world,float z,Size viewport) {
+        var low=new Vector3(float.MaxValue);var high=new Vector3(float.MinValue);
+        foreach(var face in world.Ground)foreach(var v in face.Corners) {
+            low=Vector3.Min(low,v);high=Vector3.Max(high,v);
+        }
+        var center=(low+high)*.5f;center.Z=z;
+        float zoom=Math.Min((viewport.Width-56)/Math.Max(1,high.X-low.X),(viewport.Height-56)/Math.Max(1,high.Y-low.Y));
+        return (center,Math.Max(.05f,zoom));
     }
 
     public bool Update(Vector3 player) {

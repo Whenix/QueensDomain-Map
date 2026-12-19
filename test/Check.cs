@@ -70,20 +70,24 @@ class Check {
        var home=m.Locations["AI_Ossi_Save"];
        var overviewRoute=new Route(m);
        var viewSize=new Size(1707,1144);
-       var lab=Floors.Frame(overviewRoute,home.Point,12,viewSize);
+       var lab=Floors.Frame(overviewRoute,home.Point,false,viewSize);
        bool Fits(Vector3 v,Vector3 center,float zoom)=>
            Math.Abs(v.X-center.X)*zoom<viewSize.Width*.5f && Math.Abs(v.Y-center.Y)*zoom<viewSize.Height*.5f;
        if(lab.zoom<5 || !Fits(m.Locations["Autumn_Teleporter"].Point,lab.center,lab.zoom) ||
           Fits(m.Locations["AI_Scrap_Save"].Point,lab.center,lab.zoom))
           throw new Exception("Lab floor framed remote islands or lost the connected shrine");
-       foreach(var spot in m.Locations.Values)foreach(float band in new[]{2.5f,12f}) {
-           var frame=Floors.Frame(overviewRoute,spot.Point,band,viewSize);
+       foreach(var spot in m.Locations.Values)foreach(bool only in new[]{true,false}) {
+           var frame=Floors.Frame(overviewRoute,spot.Point,only,viewSize);
            if(!Fits(spot.Point,frame.center,frame.zoom) || frame.center.Z!=spot.Point.Z)
                throw new Exception("Current floor anchor outside the map: "+spot.Id);
        }
        var gap=new Vector3(1500,1500,-140);
-       var empty=Floors.Frame(overviewRoute,gap,12,viewSize);
+       var empty=Floors.Frame(overviewRoute,gap,false,viewSize);
        if(empty.center!=gap || empty.zoom<=0)throw new Exception("No navmesh fallback");
+       var world=Floors.WorldFrame(m,home.Point.Z,viewSize);
+       if(world.center.Z!=home.Point.Z || world.zoom>=lab.zoom ||
+          m.Ground.SelectMany(f=>f.Corners).Any(v=>!Fits(v,world.center,world.zoom)))
+           throw new Exception("World map cropped terrain");
        Console.WriteLine("Floor frames OK: 41 landmarks x 2 modes, lab and lift fallback");
        var wall=m.Marks.Single(mark=>mark.Kind==Kind.Secret && Vector3.Distance(mark.Point,new Vector3(4.03f,-4.07f,2.26f))<.08f);
        Console.WriteLine($"{wall.Title} · matches {m.Marks.Count(x=>x.Contents!=null)} containers");
@@ -184,10 +188,35 @@ class Check {
        if(!System.Text.RegularExpressions.Regex.IsMatch(r.Status,@"^路线约 \d+ 米$"))throw new Exception("Route label");
        r.Set(m.Locations["Castle_Start_Save"].Point);r.Update(s.Anchor.Point);
        if(r.Path.Count>0)throw new Exception("Unexpected route across separate floors");
-       var probe=new Vector3(124.35f,221.775f,-301.3959f);
-       var expected=m.Ground.Select(f=>f.Center).Where(c=>Math.Abs(c.Z-probe.Z)<=12)
-           .OrderBy(c=>Math.Pow(c.X-probe.X,2)+Math.Pow(c.Y-probe.Y,2)+Math.Abs(c.Z-probe.Z)*.25).First();
-       if(r.Snap(probe,12)!=expected)throw new Exception("Snap skipped a closer tile");
+       if(!Floors.Visible(-450,false) || !Floors.Visible(12,false) || Floors.Visible(12.01f,false) ||
+          Floors.Visible(-2.51f,true) || !Floors.Visible(2.5f,true))throw new Exception("Signed height limits");
+       foreach(Surface material in Enum.GetValues(typeof(Surface)))
+           if(TerrainInk.Fill(material,TerrainInk.Depth(-800,false)).G<MapArt.Sea.G+20)
+               throw new Exception("Deep ground indistinguishable from empty space");
+       var bend=m.Ground.Select(f=>f.Center).Where(v=>v.X>202 && v.X<245 && v.Y>609 && v.Y<679 &&
+           v.Z< -341 && v.Z> -351).ToList();
+       using(var art=new MapArt(m,walk,r,false){Live=true,Player=fresh,Center=new Vector3(224,644,-329),FloorZ=-329,Scale=7})
+       using(var b=new Bitmap(520,600))using(var g=Graphics.FromImage(b)){
+           art.Draw(g,b.Size);
+           bool Painted(Vector3 v) {
+               var p=art.Screen(v);
+               return b.GetPixel((int)p.X,(int)p.Y).G>=MapArt.Sea.G+20;
+           }
+           int visible=bend.Count(Painted);
+           if(bend.Count<20 || visible<.9f*bend.Count)throw new Exception("Deep road vanished at bend");
+           var landing=new Vector3(177,535,-343);
+           var surface=r.SurfaceAt(landing,false);
+           if(surface==null || surface.Material!=Surface.Metal || surface.Center.Z< -350 || surface.Center.Z> -347 ||
+              m.Ground.Contains(surface) || r.Snap(landing,false).Z!=surface.Center.Z)
+               throw new Exception("Metal landing missing or linked into navigation");
+           art.Center=landing;art.FloorZ=landing.Z;art.Scale=316/90f;
+           art.Draw(g,b.Size);
+           if(!Painted(landing))throw new Exception("Pipe hidden on approach");
+           art.FloorZ=landing.Z+80;art.Draw(g,b.Size);
+           if(!Painted(landing))throw new Exception("Pipe hidden below cliff");
+           Console.WriteLine($"Deep bend {visible}/{bend.Count}, metal landing and 80 m drop OK");
+       }
+       if(r.Snap(gap,false)!=gap)throw new Exception("Snapped outside the map");
        var wide=m.Ground.First(f=>Vector3.DistanceSquared(f.Center,f.Corners[0])>16 &&
            r.Nearest(f.Center)==r.Nearest(Vector3.Lerp(f.Center,f.Corners[0],.5f)));
        r.Set(wide.Center);r.Update(Vector3.Lerp(wide.Center,wide.Corners[0],.5f));

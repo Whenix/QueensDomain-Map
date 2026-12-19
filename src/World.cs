@@ -436,6 +436,13 @@ sealed partial class World {
         }
     }
 
+    public IEnumerable<Face> NearMetal(float x,float y,float halfWidth,float halfHeight) {
+        const int size=MetalCell;
+        for(int i=(int)Math.Floor((x-halfWidth)/size)-1;i<=Math.Floor((x+halfWidth)/size)+1;i++)
+        for(int j=(int)Math.Floor((y-halfHeight)/size)-1;j<=Math.Floor((y+halfHeight)/size)+1;j++)
+            if(Metal.TryGetValue((i,j),out var list))foreach(var face in list)yield return face;
+    }
+
     public IEnumerable<int> Near(float x,float y,float halfWidth,float halfHeight) {
         if(halfWidth>380 && halfHeight>380) {
             for(int i=0;i<Ground.Count;i++)yield return i;

@@ -39,17 +39,43 @@ class Route {
         }
         return nearest;
     }
-    public V Snap(V p,float band) {
+    // Pick the surface painted on top at this XY, even at the bottom of a deep shaft.
+    public Face SurfaceAt(V p,bool only,bool detail=true) {
+        Face selected=null;
+        int best=int.MaxValue;
+        void Consider(Face face) {
+            float dz=face.Center.Z-p.Z;
+            if(detail && dz>Floors.Headroom)return;
+            int depth=TerrainInk.Depth(dz,only);
+            if(depth>best)return;
+            bool left=false,right=false;
+            var a=face.Corners[face.Corners.Length-1];
+            foreach(var b in face.Corners) {
+                float cross=(p.X-a.X)*(b.Y-a.Y)-(p.Y-a.Y)*(b.X-a.X);
+                if(cross>0)left=true;else if(cross<0)right=true;
+                if(left && right)break;
+                a=b;
+            }
+            if(left && right)return;
+            selected=face;best=depth;
+        }
+        if(detail)foreach(var face in World.NearMetal(p.X,p.Y,0,0))Consider(face);
+        foreach(int i in World.Near(p.X,p.Y,0,0))Consider(World.Ground[i]);
+        return selected;
+    }
+    public V Snap(V p,bool only,bool detail=true) {
+        var visible=SurfaceAt(p,only,detail);
+        if(visible!=null)return new V(p.X,p.Y,visible.Center.Z);
         float best=80,range=(float)Math.Sqrt(best);
         V closest=p;
         foreach(int i in World.Near(p.X,p.Y,range,range)) {
             var c=World.Ground[i].Center;
-            float dz=Math.Abs(p.Z-c.Z);
-            if(dz>band)continue;
-            float score=(p.X-c.X)*(p.X-c.X)+(p.Y-c.Y)*(p.Y-c.Y)+dz*.25f;
+            if(!Floors.Visible(c.Z-p.Z,only))continue;
+            float score=(p.X-c.X)*(p.X-c.X)+(p.Y-c.Y)*(p.Y-c.Y)+Math.Min(4,Math.Abs(p.Z-c.Z)*.25f);
             if(score<best) {best=score;closest=c;}
         }
-        return closest;
+        var top=SurfaceAt(new V(closest.X,closest.Y,p.Z),only,detail);
+        return top==null?closest:new V(closest.X,closest.Y,top.Center.Z);
     }
     public void Set(V? goal) {
         Goal=goal;Path.Clear();previous=-1;lastFrom=null;Status="";
