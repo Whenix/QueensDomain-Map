@@ -2,7 +2,7 @@
 
 在《女王魔域》里按 **M** 打开可拖动的大地图，再按一次回到右上角的小地图。地图显示角色朝向、附近楼层、升降机和走过的路。
 
-**[下载 QueensMap-1.3.0.zip](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.0/QueensMap-1.3.0.zip)**　·　[安装和操作](使用说明.md)　·　[从源码构建](构建.md)　·　[性能测试与已知限制](审查记录.md)
+**[下载 QueensMap-1.3.0.zip](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.0/QueensMap-1.3.0.zip)**　·　[安装和操作](使用说明.md)　·　[从源码构建](构建.md)
 
 ![右上角小地图，金色箭头指示角色朝向](小地图预览.png)
 

@@ -11,7 +11,10 @@
 *.enabled
 loot.settings
 loot-watch.bin
-test/*.png
+/test/
+/tests/
+/test.ps1
+/审查记录.md
 .cache/
 bin/
 obj/
