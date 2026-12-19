@@ -40,13 +40,12 @@ class Route {
         return nearest;
     }
     // Pick the surface painted on top at this XY, even at the bottom of a deep shaft.
-    public Face SurfaceAt(V p,bool only,bool detail=true) {
+    public Face SurfaceAt(V p,bool only,float low=float.MinValue,float high=float.MaxValue) {
         Face selected=null;
         int best=int.MaxValue;
         void Consider(Face face) {
-            float dz=face.Center.Z-p.Z;
-            if(detail && dz>Floors.Headroom)return;
-            int depth=TerrainInk.Depth(dz,only);
+            if(face.Center.Z<low || face.Center.Z>high)return;
+            int depth=TerrainInk.Depth(face.Center.Z-p.Z,only);
             if(depth>best)return;
             bool left=false,right=false;
             var a=face.Corners[face.Corners.Length-1];
@@ -59,22 +58,22 @@ class Route {
             if(left && right)return;
             selected=face;best=depth;
         }
-        if(detail)foreach(var face in World.NearMetal(p.X,p.Y,0,0))Consider(face);
+        foreach(var face in World.NearMetal(p.X,p.Y,0,0))Consider(face);
         foreach(int i in World.Near(p.X,p.Y,0,0))Consider(World.Ground[i]);
         return selected;
     }
-    public V Snap(V p,bool only,bool detail=true) {
-        var visible=SurfaceAt(p,only,detail);
+    public V Snap(V p,bool only,float low=float.MinValue,float high=float.MaxValue) {
+        var visible=SurfaceAt(p,only,low,high);
         if(visible!=null)return new V(p.X,p.Y,visible.Center.Z);
         float best=80,range=(float)Math.Sqrt(best);
         V closest=p;
         foreach(int i in World.Near(p.X,p.Y,range,range)) {
             var c=World.Ground[i].Center;
-            if(!Floors.Visible(c.Z-p.Z,only))continue;
+            if(c.Z<low || c.Z>high)continue;
             float score=(p.X-c.X)*(p.X-c.X)+(p.Y-c.Y)*(p.Y-c.Y)+Math.Min(4,Math.Abs(p.Z-c.Z)*.25f);
             if(score<best) {best=score;closest=c;}
         }
-        var top=SurfaceAt(new V(closest.X,closest.Y,p.Z),only,detail);
+        var top=SurfaceAt(new V(closest.X,closest.Y,p.Z),only,low,high);
         return top==null?closest:new V(closest.X,closest.Y,top.Center.Z);
     }
     public void Set(V? goal) {

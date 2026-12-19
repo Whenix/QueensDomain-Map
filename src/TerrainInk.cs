@@ -81,7 +81,7 @@ sealed class TerrainInk {
     Vertex[] vertices=new Vertex[8192];
     int[] indices=new int[24576];
     int n,m;
-    public void Add(MapArt art,Face face,int depth,float scale) {
+    public void Add(MapArt art,Face face,int depth,float scale,float focus) {
         int start=n;
         int length=face.Corners.Length;
         if(n+length+1>vertices.Length)Array.Resize(ref vertices,vertices.Length*2);
@@ -89,7 +89,7 @@ sealed class TerrainInk {
         vertices[n++]=new Vertex(art.Screen(face.Center),scale,Fill(face.Material,depth));
         for(int i=0;i<length;i++) {
             var p=face.Corners[i];
-            int d=Depth(p.Z-art.FloorZ,art.ThisFloorOnly);
+            int d=Depth(p.Z-focus,art.ThisFloorOnly);
             var c=face.CornerColors==null?Fill(face.Material,d):Shade(face.CornerColors[i],light[d]);
             vertices[n++]=new Vertex(art.Screen(p),scale,c);
         }

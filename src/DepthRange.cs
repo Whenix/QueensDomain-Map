@@ -1,0 +1,116 @@
+using System;
+using System.Drawing;
+using static QueensMap.MapArt;
+
+namespace QueensMap {
+// Both handles are absolute world heights. Zoom and live position never change the selection.
+sealed class DepthRange {
+    public readonly int Min,Max;
+    public int Low {get;private set;}
+    public int High {get;private set;}
+    public bool Limited=>Low!=Min || High!=Max;
+    public bool Collapsed {get;private set;}
+    public Rectangle Bounds {get;private set;}
+    enum Part { None, Upper, Lower, Band }
+    Part drag;
+    int startY,startLow,startHigh;
+    public bool Dragging=>drag!=Part.None;
+    public int Rail=>Bounds.Left+51;
+    public int Top=>Bounds.Top+68;
+    public int Bottom=>Bounds.Bottom-62;
+    const int Gap=26;
+    public DepthRange(World world) {
+        float low=0,high=0;
+        void Include(float z){low=Math.Min(low,z);high=Math.Max(high,z);}
+        foreach(var f in world.Ground)foreach(var p in f.Corners)Include(p.Z);
+        foreach(var f in world.MetalTops)Include(f.Center.Z);
+        foreach(var m in world.Marks)Include(m.Point.Z);
+        Min=10*(int)Math.Floor(low/10);
+        Max=Math.Max(Min+10,10*(int)Math.Ceiling(high/10));
+        Reset();
+    }
+    public void Reset(){Low=Min;High=Max;wheelRemainder=0;End();}
+    public void Layout(Size size) {
+        int height=Collapsed?54:Math.Min(430,Math.Max(180,size.Height-40));
+        Bounds=new Rectangle(size.Width-148,16,132,height);
+    }
+    public int Y(float z)=>Top+(int)Math.Round((Max-Math.Max(Min,Math.Min(Max,z)))*(Bottom-Top)/(Max-Min));
+    int Delta(int pixels)=>(int)Math.Round(pixels*(double)(Max-Min)/(Bottom-Top));
+    // Separate the number grips even when the selected interval is only one metre wide.
+    int UpperLabel=>Math.Max(Top,Math.Min(Y(High),Math.Min(Bottom-Gap,(Y(High)+Y(Low)-Gap)/2)));
+    int LowerLabel=>Math.Max(UpperLabel+Gap,Y(Low));
+    Part Nearest(Point p) {
+        int upper=p.X>Rail+9?UpperLabel:Y(High),lower=p.X>Rail+9?LowerLabel:Y(Low);
+        return p.Y<=(upper+lower)/2?Part.Upper:Part.Lower;
+    }
+    void Adjust(Part part,int low,int high,int delta) {
+        if(part==Part.Upper)High=Math.Min(Max,Math.Max(low+1,high+delta));
+        else if(part==Part.Lower)Low=Math.Max(Min,Math.Min(high-1,low+delta));
+        else {
+            int shift=Math.Max(Min-low,Math.Min(Max-high,delta));
+            Low=low+shift;High=high+shift;
+        }
+    }
+    public void Begin(Point p) {
+        End();
+        if(Collapsed || p.Y<Bounds.Top+39){Collapsed=!Collapsed;return;}
+        if(p.Y>=Bounds.Bottom-41){Reset();return;}
+        bool grip=p.X>Rail+9 && (Math.Abs(p.Y-UpperLabel)<=12 || Math.Abs(p.Y-LowerLabel)<=12);
+        if(!grip && p.Y>Y(High)+7 && p.Y<Y(Low)-7)drag=Part.Band;
+        else {
+            drag=Nearest(p);
+            int handle=drag==Part.Upper?Y(High):Y(Low);
+            if(!grip && Math.Abs(p.Y-handle)>7)Adjust(drag,Low,High,Delta(handle-p.Y));
+        }
+        startY=p.Y;startLow=Low;startHigh=High;
+    }
+    public void Move(int y){if(Dragging)Adjust(drag,startLow,startHigh,Delta(startY-y));}
+    public void End()=>drag=Part.None;
+    int wheelRemainder;
+    public void Wheel(Point p,int delta) {
+        if(Collapsed || Dragging || delta==0)return;
+        wheelRemainder+=delta;
+        Adjust(Nearest(p),Low,High,wheelRemainder/120);
+        wheelRemainder%=120;
+    }
+    public void Draw(Graphics g,float playerZ) {
+        int x=Bounds.Left,y=Bounds.Top,mid=x+66;
+        using(var card=new SolidBrush(Color.FromArgb(245,13,25,27)))
+        using(var border=new Pen(Color.FromArgb(74,96,92)))
+        using(var accent=new Pen(Gold,2))
+        using(var knob=new SolidBrush(Gold))
+        using(var active=new SolidBrush(Green))
+        using(var plate=new SolidBrush(Color.FromArgb(39,55,54))) {
+            g.FillRectangle(card,Bounds);g.DrawRectangle(border,Bounds);
+            Text(g,"查看深度",mid-8,y+18,White);
+            int d=Collapsed?-1:1;
+            g.DrawLines(accent,new[]{new Point(mid+40,y+18+d*2),new Point(mid+44,y+18-d*2),new Point(mid+48,y+18+d*2)});
+            if(Collapsed){Text(g,$"{Low} ～ {High} m",mid,y+38,Gold,Tiny);return;}
+            Text(g,$"角色  {playerZ:F0} m",mid,y+39,Green,Tiny);
+            g.DrawLine(border,Rail,Top,Rail,Bottom);
+            int step=100;
+            while((long)step*(Bottom-Top)<23L*(Max-Min))step*=2;
+            for(int z=Min/step*step;z<=Max;z+=step) {
+                int ty=Y(z);
+                g.DrawLine(border,Rail-9,ty,Rail-4,ty);
+                Text(g,z.ToString(),x+22,ty,Muted,Tiny);
+            }
+            accent.Width=4;
+            g.DrawLine(accent,Rail,Y(High),Rail,Y(Low));
+            void Grip(int value,int labelY) {
+                int pos=Y(value);
+                g.DrawLine(border,Rail+5,pos,Rail+13,labelY);
+                g.FillRectangle(plate,Rail+12,labelY-11,61,22);
+                Text(g,value+" m",Rail+42,labelY,Gold,Tiny);
+                g.FillEllipse(Brushes.Black,Rail-7,pos-7,14,14);
+                g.FillEllipse(knob,Rail-5,pos-5,10,10);
+            }
+            Grip(High,UpperLabel);Grip(Low,LowerLabel);
+            int here=Y(playerZ);
+            g.FillPolygon(active,new[]{new Point(Rail-7,here),new Point(Rail-15,here-5),new Point(Rail-15,here+5)});
+            g.FillRectangle(plate,x+10,Bounds.Bottom-37,112,27);
+            Text(g,"重置范围",mid,Bounds.Bottom-24,Limited?White:Muted);
+        }
+    }
+}
+}

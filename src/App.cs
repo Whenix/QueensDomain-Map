@@ -107,6 +107,12 @@ sealed class Canvas:Control {
     V initial;
     public Canvas(MapArt art){
         Art=art;BackColor=Sea;DoubleBuffered=true;ResizeRedraw=true;Dock=DockStyle.Fill;Cursor=Cursors.Cross;
+        Art.Depth=new DepthRange(art.World);
+        Art.Depth.Layout(ClientSize);
+    }
+    protected override void OnResize(EventArgs e) {
+        base.OnResize(e);
+        Art?.Depth?.Layout(ClientSize);
     }
     protected override void OnPaint(PaintEventArgs e) {
         if(Art.Player!=null && ClientSize.Width>0 && ClientSize.Height>0)Art.Draw(e.Graphics,ClientSize);
@@ -142,9 +148,25 @@ sealed class Canvas:Control {
         else if(!held)Recenter(FloorAnchor,HomeZoom,true);
     }
     protected override void OnMouseDown(MouseEventArgs e) {
+        if(Art.Depth.Bounds.Contains(e.Location)) {
+            Focus();held=false;moved=true;
+            if(e.Button==MouseButtons.Left) {
+                Art.Depth.Begin(e.Location);Art.Depth.Layout(ClientSize);
+                Capture=Art.Depth.Dragging;
+                Invalidate();
+            }
+            return;
+        }
         Focus();origin=e.Location;held=e.Button==MouseButtons.Left;moved=false;initial=Art.Center;Capture=held;
     }
+    protected override void OnMouseCaptureChanged(EventArgs e) {
+        base.OnMouseCaptureChanged(e);
+        if(!Capture){Art?.Depth?.End();held=false;}
+    }
     protected override void OnMouseMove(MouseEventArgs e) {
+        if(Art.Depth.Dragging) {
+            Art.Depth.Move(e.Y);Cursor=Cursors.SizeNS;Invalidate();return;
+        }
         if(held) {
             int dx=e.X-origin.X,dy=e.Y-origin.Y;
             if(Math.Abs(dx)+Math.Abs(dy)<4 && !moved)return;
@@ -152,6 +174,12 @@ sealed class Canvas:Control {
             moved=true;mode=Frame.Manual;Cursor=Cursors.SizeAll;Art.Center=initial-new V(dx/Art.Scale,dy/Art.Scale,0);Invalidate();
             return;
         }
+        if(Art.Depth.Bounds.Contains(e.Location)) {
+            Cursor=Cursors.Hand;
+            Hint(Art.Depth.Collapsed?"点击展开查看深度。":"拖动两端选择高度范围，拖动中间平移范围。指向端点滚动滚轮，逐米微调。");
+            return;
+        }
+        Cursor=Cursors.Cross;
         var m=Art.Hit(e.Location);
         if(m==null)Hint(null);
         else {
@@ -161,17 +189,21 @@ sealed class Canvas:Control {
     }
     protected override void OnMouseLeave(EventArgs e)=>Hint(null);
     protected override void OnMouseUp(MouseEventArgs e) {
+        if(Art.Depth.Dragging) {Art.Depth.Move(e.Y);Art.Depth.End();Invalidate();}
         Capture=false;held=false;Cursor=Cursors.Cross;
-        if(moved || Art.Player==null)return;
+        if(moved || Art.Player==null || Art.Depth.Bounds.Contains(e.Location))return;
         if(e.Button==MouseButtons.Right) Art.Route.Set(null);
         else if(e.Button==MouseButtons.Left) {
-            var target=Art.Hit(e.Location)?.Point??Art.Route.Snap(Art.Position(e.Location),Art.ThisFloorOnly,Art.Scale>TerrainInk.DetailZoom);
+            var target=Art.Hit(e.Location)?.Point??Art.Route.Snap(Art.Position(e.Location),Art.ThisFloorOnly,Art.Lower,Art.Upper);
             if(ModifierKeys.HasFlag(Keys.Control))Art.Trail.Pin(target);
             else {Art.Route.Set(target);Art.Route.Update(Art.Player.Point);}
         }
         Hint(null);Invalidate();
     }
     protected override void OnMouseWheel(MouseEventArgs e) {
+        if(Art.Depth.Dragging || Art.Depth.Bounds.Contains(e.Location)) {
+            Art.Depth.Wheel(e.Location,e.Delta);Invalidate();return;
+        }
         var point=Art.Position(e.Location);
         float zoom=Math.Max(.12f,Math.Min(50,Art.Scale*(float)Math.Pow(1.24,e.Delta/120.0)));
         if(zoom==Art.Scale)return;

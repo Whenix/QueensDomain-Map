@@ -217,6 +217,34 @@ class Check {
            Console.WriteLine($"Deep bend {visible}/{bend.Count}, metal landing and 80 m drop OK");
        }
        if(r.Snap(gap,false)!=gap)throw new Exception("Snapped outside the map");
+       // The castle used to disappear at the old 1.4x detail threshold.
+       var castle=m.Locations["Castle_Start_Save"].Point;
+       castle.Z=-348;
+       using(var art=new MapArt(m,walk,r,false){Live=true,Player=fresh,Center=castle,FloorZ=castle.Z,Depth=new DepthRange(m)})
+       using(var b=new Bitmap(764,832))using(var g=Graphics.FromImage(b)) {
+           var depth=art.Depth;
+           depth.Layout(b.Size);
+           int Coverage(){
+               art.Draw(g,b.Size);
+               int lit=0;
+               for(int y=150;y<295;y+=2)for(int x=275;x<412;x+=2)
+                   if(b.GetPixel(x,y).G>=MapArt.Sea.G+20)lit++;
+               return lit;
+           }
+           art.Scale=1.39f;int before=Coverage();
+           art.Scale=1.41f;int after=Coverage();
+           if(before<2300 || after<before*.90f)throw new Exception("Castle clipped by zoom");
+           depth.Begin(new Point(depth.Rail,depth.Top));depth.Move(depth.Y(-400));depth.End();
+           int hidden=Coverage();
+           if(hidden>=after*.5f || art.Hits.Any(h=>h.mark.Point.Z>depth.High))throw new Exception("Upper bound ignored");
+           var above=r.Snap(castle,false,depth.Low,depth.High);
+           if(above.Z>depth.High && above!=castle)throw new Exception("Snap picked outside depth range");
+           depth.Reset();if(Coverage()!=after)throw new Exception("Terrain cache not restored");
+           depth.Begin(new Point(depth.Rail,depth.Bottom));depth.Move(depth.Y(-100));depth.End();
+           Coverage();
+           if(art.Hits.Any(h=>h.mark.Point.Z<depth.Low))throw new Exception("Lower bound ignored");
+           Console.WriteLine($"Castle road samples zoom in {before} -> {after}, limited {hidden}");
+       }
        var wide=m.Ground.First(f=>Vector3.DistanceSquared(f.Center,f.Corners[0])>16 &&
            r.Nearest(f.Center)==r.Nearest(Vector3.Lerp(f.Center,f.Corners[0],.5f)));
        r.Set(wide.Center);r.Update(Vector3.Lerp(wide.Center,wide.Corners[0],.5f));

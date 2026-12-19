@@ -79,7 +79,47 @@ class UiCheck {
                 throw new Exception("Stale overview after teleport");
             canvas.Recenter(lab,6,false);canvas.TrackFloor(castle.Z);
             if(xmap.FloorZ!=lab.Z)throw new Exception("Lost landmark preview");
+            var depth=xmap.Depth;
+            int rail=depth.Rail;
+            void Drag(int x,int y,int end) {
+                Mouse("OnMouseDown",x,y);Mouse("OnMouseMove",x,end);Mouse("OnMouseUp",x,end);
+            }
+            var at=new Vector3(castle.X,castle.Y,-348);
+            xmap.Player.Point=at+new Vector3(0,0,.9f);
+            xmap.Stack.Update(xmap.Player.Point);
+            canvas.Recenter(at,1.41f,true);
+            if(depth.Limited || depth.Top>=depth.Bottom || small.Depth!=null)throw new Exception("Unexpected range at startup");
+            Drag(rail,depth.Top,depth.Y(-284));
+            Drag(rail,depth.Bottom,depth.Y(-407));
+            if(Math.Abs(depth.High+284)>2 || Math.Abs(depth.Low+407)>2 || xmap.Center!=at || xmap.Route.Goal.HasValue)
+                throw new Exception("Dragging handles changed camera or selected a route");
+            int low=depth.Low,high=depth.High;
+            int middle=(depth.Y(high)+depth.Y(low))/2;
+            Drag(rail,middle,middle+10);
+            if(depth.Low>=low || depth.High-depth.Low!=high-low)throw new Exception("Depth span drag");
+            low=depth.Low;high=depth.High;
+            Mouse("OnMouseWheel",rail,depth.Y(high),120);
+            if(depth.High!=high+1 || depth.Low!=low || xmap.Scale!=1.41f)throw new Exception("Depth fine adjustment zoomed the map");
+            using(var image=new Bitmap(canvas.Width,canvas.Height)){
+                canvas.DrawToBitmap(image,canvas.ClientRectangle);
+                image.Save("test/depth.png");
+            }
+            Mouse("OnMouseWheel",150,150,-120);canvas.TrackFloor(-347);
+            if(depth.Low!=low || depth.High!=high+1 || xmap.Scale>=1.41f)throw new Exception("Depth range lost on zoom or height change");
+            Drag(rail,depth.Y(depth.High),depth.Bottom+90);
+            if(depth.High!=depth.Low+1)throw new Exception("Depth handles crossed");
+            Drag(rail+40,depth.Y(depth.Low)-13,depth.Y(depth.Low)-55);
+            if(depth.High<=depth.Low+1)throw new Exception("Narrow range grip stuck");
+            int header=depth.Bounds.Top+17;
+            Drag(rail,header,header);
+            if(!depth.Collapsed || !depth.Limited)throw new Exception("Collapsing reset the range");
+            Drag(rail,header,header);
+            int reset=depth.Bounds.Bottom-20;
+            Drag(rail,reset,reset);
+            if(depth.Limited || depth.Collapsed || xmap.Route.Goal.HasValue)throw new Exception("Reset affected the route");
+            Console.WriteLine("Depth handles, interval drag, fine adjustment, zoom, collapse and reset OK");
             xmap.Player=p;
+            xmap.Stack.Update(p.Point);
             Call("Home");
             if(!canvas.Follow)throw new Exception("Home failed");
             var keep=(CheckBox)panel.Controls["KeepTrail"];
