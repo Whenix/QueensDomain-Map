@@ -35,7 +35,11 @@ sealed class TerrainInk {
             float metres=depth<=48?depth*.25f:depth-36;
             float value=light[depth]=.17f+.83f/(1+Math.Max(0,metres-3)*.115f);
             if(depth<edge.Length)edge[depth]=new Pen(Color.FromArgb(Math.Min(228,(24-depth)*19),207,210,181),1.2f);
-            for(int s=0;s<colors.Length;s++)fill[s,depth]=Shade(colors[s],value);
+            for(int s=0;s<colors.Length;s++) {
+                // Keep the landing distinguishable from empty space on long drops.
+                bool water=s==(int)Surface.Water || s==(int)Surface.DeepWater;
+                fill[s,depth]=Shade(colors[s],water?Math.Max(.6f,value):value);
+            }
         }
     }
     public static Color Fill(Surface surface,int depth)=>fill[(int)surface,depth];

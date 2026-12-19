@@ -33,7 +33,7 @@ class Check {
        foreach(var group in new[]{ItemGroup.Consumable,ItemGroup.Weapon,ItemGroup.Thrown,ItemGroup.Accessory,ItemGroup.Key,ItemGroup.Treasure})
            if(!m.Marks.Any(p=>p.Kind==Kind.Item && p.Group==group))throw new Exception($"No loose items for {group}");
        if(!items.Any(p=>p.Name=="特大灵药" && p.Group==ItemGroup.Consumable))throw new Exception("Wrong potion");
-       var focus=new MapArt(m,new Trail(),new Route(m),false){Player=new Pose(495,430,168,125),Scale=9};
+       var focus=new MapArt(m,new Trail(keep:false),new Route(m),false){Player=new Pose(495,430,168,125),Scale=9};
        var npcs=m.Marks.Where(p=>p.Kind==Kind.Npc).ToList();
        var knight=npcs.Single(p=>p.Name=="阿尔乔特");
        if(npcs.Count!=39 || !npcs.Any(p=>p.Name=="商人翁巴达") ||
@@ -127,7 +127,7 @@ class Check {
        if(File.Exists(allowlist))throw new Exception("Loot session was not cleared");
        Directory.Delete(temp);
        var fresh=new Pose(495,430,168,125);
-       var sample=new MapArt(m,new Trail(),new Route(m),true){Live=true,Loot=true,Player=fresh,Center=fresh.Point,FloorZ=fresh.Point.Z-.9f,Scale=3.51f};
+       var sample=new MapArt(m,new Trail(keep:false),new Route(m),true){Live=true,Loot=true,Player=fresh,Center=fresh.Point,FloorZ=fresh.Point.Z-.9f,Scale=3.51f};
        sample.Stack.Update(fresh.Point);
        float baseZ=sample.Stack.Height;
        for(int i=0;i<45;i++)sample.Stack.Update(fresh.Point+new Vector3(0,0,i%2==0?1.3f:-1.3f));
@@ -222,7 +222,7 @@ class Check {
        var seaPoint=shore+new Vector3(1.44f,6,0);
        var seaLevel=m.Water.At(seaPoint,float.MinValue,0);
        if(Math.Abs(seaLevel+1.125f)>.02f || m.Ground.Any(f=>f.Material==Surface.DeepWater || f.Material==Surface.Water) ||
-          m.Water.Below(gap)!=float.MinValue)throw new Exception("Ocean geometry or dry fallback");
+          m.Water.Below(gap,r)!=float.MinValue)throw new Exception("Ocean geometry or dry fallback");
        // Check independent water heights, including a translated pool and small collision meshes.
        foreach(var p in new[]{new Vector3(69.9f,-125.8f,-18.925f),new Vector3(-138.2f,-1.5f,-48.556f),
            new Vector3(201.1f,19.4f,-75.225f),new Vector3(125.5f,-243,-92.493f),new Vector3(243.7f,188,-181.955f),
@@ -236,9 +236,36 @@ class Check {
            m.Water.Collect(waterFaces,Vector3.Zero,2200,2200,range.bottom,range.top);
            if(waterFaces.Any(f=>f.face.Corners.Any(v=>v.Z<high-1 || v.Z>high)))throw new Exception("Water outside slider at "+high);
        }
-       var labRange=m.Water.Range(-431,-317,-329,true);
-       if(labRange.top>=labRange.bottom)throw new Exception("Remote water leaked into underground view");
-       Console.WriteLine("Separate water levels, automatic underground view and 771 manual bands OK");
+       void CheckDrop(Vector3 ledge,Vector3 pool,int low) {
+           using(var cliff=new MapArt(m,walk,r,false) {
+               Center=ledge,FloorZ=ledge.Z,Depth=new DepthRange(r),Scale=8,Live=true,
+               Player=new Pose(0,0,0,0){Point=ledge+new Vector3(0,0,.9f)}})
+           using(var image=new Bitmap(720,580))using(var g=Graphics.FromImage(image)) {
+               var depth=cliff.Depth;
+               depth.Layout(image.Size);depth.Track(ledge);
+               var color=TerrainInk.Fill(Surface.DeepWater,TerrainInk.Depth(pool.Z-ledge.Z,false));
+               if(depth.Low!=low || color.G<MapArt.Sea.G+40)throw new Exception("Cliff depth or contrast "+ledge);
+               foreach(bool mini in new[]{true,false}) {
+                   cliff.Mini=mini;cliff.Draw(g,image.Size);
+                   var pixel=Point.Round(cliff.Screen(pool));
+                   if(cliff.Lower!=low || image.GetPixel(pixel.X,pixel.Y)!=color || cliff.Target(pixel)!=null)
+                       throw new Exception("Pool hidden or clickable below cliff "+ledge);
+                   if(!cliff.Target(Point.Round(cliff.Screen(ledge))).HasValue)
+                       throw new Exception("Water covered ledge "+ledge);
+               }
+               depth.Wheel(new Point(depth.Rail,depth.Y(depth.Low)),3*120);
+               cliff.Draw(g,image.Size);
+               var spot=Point.Round(cliff.Screen(pool));
+               if(depth.Automatic || depth.Low<=pool.Z || image.GetPixel(spot.X,spot.Y)==color)
+                   throw new Exception("Excluded pool survived manual depth change");
+           }
+       }
+       // A deeper pool under a platform must not open the range into the basement.
+       CheckDrop(new Vector3(188.233f,24.433f,-44.671f),new Vector3(184.755f,26.692f,-75.225f),-76);
+       // An exposed lower pool beside a shelf of shallow water.
+       CheckDrop(new Vector3(99.3f,679.3f,-349.971f),new Vector3(103.896f,683.029f,-429.347f),-430);
+       CheckDrop(new Vector3(-434.8f,529.033f,-349.238f),new Vector3(-439.304f,539.81f,-442.949f),-444);
+       Console.WriteLine("Cliff pools, ledges and 771 manual bands OK");
        var slopeCenter=new Vector3(-67,-133,-.7f);
        using(var coast=new MapArt(m,new Trail(keep:false),new Route(m),true) {
            Center=slopeCenter,FloorZ=slopeCenter.Z,Scale=12,Live=true,
@@ -260,7 +287,7 @@ class Check {
        }
        using(var beach=new MapArt(m,new Trail(keep:false),new Route(m),false) {
            Player=new Pose(0,0,0,166){Point=shore+new Vector3(0,0,.9f)},Live=true,
-           Center=shore,FloorZ=shore.Z,Scale=9,Depth=new DepthRange(m)})
+           Center=shore,FloorZ=shore.Z,Scale=9,Depth=new DepthRange(r)})
        using(var image=new Bitmap(720,580))using(var g=Graphics.FromImage(image)) {
            var d=beach.Depth;
            d.Layout(image.Size);d.Track(shore);
@@ -296,7 +323,7 @@ class Check {
        // The castle used to disappear at the old 1.4x detail threshold.
        var castle=m.Locations["Castle_Start_Save"].Point;
        castle.Z=-348;
-       using(var art=new MapArt(m,walk,r,false){Live=true,Player=fresh,Center=castle,FloorZ=castle.Z,Depth=new DepthRange(m)})
+       using(var art=new MapArt(m,walk,r,false){Live=true,Player=fresh,Center=castle,FloorZ=castle.Z,Depth=new DepthRange(r)})
        using(var b=new Bitmap(764,832))using(var g=Graphics.FromImage(b)) {
            var depth=art.Depth;
            depth.Track(castle);

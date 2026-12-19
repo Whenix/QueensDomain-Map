@@ -38,7 +38,7 @@ static class App {
 
 sealed class Overlay:Form {
     public readonly MapArt Art;
-    const int Radius=45;
+    internal const int Radius=45;
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window,out Rectangle r);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window,ref Point origin);
     protected override bool ShowWithoutActivation=>true;
@@ -107,7 +107,7 @@ sealed class Canvas:Control {
     V initial;
     public Canvas(MapArt art){
         Art=art;BackColor=Sea;DoubleBuffered=true;ResizeRedraw=true;Dock=DockStyle.Fill;Cursor=Cursors.Cross;
-        Art.Depth=new DepthRange(art.World);
+        Art.Depth=new DepthRange(art.Route);
         Art.Depth.Layout(ClientSize);
     }
     protected override void OnResize(EventArgs e) {

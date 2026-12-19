@@ -6,7 +6,7 @@ using static QueensMap.MapArt;
 namespace QueensMap {
 // Follow the floor until a handle is moved. Manual limits are absolute world heights.
 sealed class DepthRange {
-    readonly WaterMap water;
+    readonly Route route;
     Vector3 anchor;
     public bool Automatic {get;private set;}
     public readonly int Min,Max;
@@ -24,8 +24,9 @@ sealed class DepthRange {
     public int Bottom=>Bounds.Bottom-85;
     const int Gap=30;
     bool Tight=>Y(Low)-Y(High)<16;
-    public DepthRange(World world) {
-        water=world.Water;
+    public DepthRange(Route route) {
+        this.route=route;
+        var world=route.World;
         float low=0,high=0;
         void Include(float z){low=Math.Min(low,z);high=Math.Max(high,z);}
         foreach(var f in world.Ground)foreach(var p in f.Corners)Include(p.Z);
@@ -38,7 +39,7 @@ sealed class DepthRange {
     public void Track(Vector3 point) {
         anchor=point;
         if(!Automatic || Dragging)return;
-        float bottom=water.Below(point);
+        float bottom=route.World.Water.Below(point,route);
         Low=(int)Math.Max(Min,Math.Min(Max-1,bottom));
         High=(int)Math.Round(Math.Max(Low+1,Math.Min(Max,point.Z+Floors.Headroom)));
     }

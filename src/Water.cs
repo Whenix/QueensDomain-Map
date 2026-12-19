@@ -25,19 +25,30 @@ sealed class WaterMap {
             else bands[i]=(bands[i].low,Math.Max(bands[i].high,f.max.Z));
         }
     }
-    // Only the ocean surrounds an island. Other water must be directly underneath the player.
-    public float Below(V p) {
-        float z=At(p,float.MinValue,p.Z+Shallow);
-        if(p.X>=seaMin.X && p.X<=seaMax.X && p.Y>=seaMin.Y && p.Y<=seaMax.Y && p.Z+Shallow>=seaMax.Z)
-            z=Math.Max(z,seaMax.Z);
-        return z==float.MinValue?z:(float)Math.Floor(z-Shallow);
+    public float Below(V p,Route route) {
+        float top=p.Z+Shallow;
+        if(p.X>=seaMin.X && p.X<=seaMax.X && p.Y>=seaMin.Y && p.Y<=seaMax.Y && top>=seaMax.Z)
+            return (float)Math.Floor(seaMax.Z-Shallow);
+        float z=At(p,float.MinValue,top);
+        if(z==float.MinValue)return z;
+        float bottom=(float)Math.Floor(z-Shallow);
+        // Lower both maps' range for an exposed pool beside a higher water surface.
+        const int r=Overlay.Radius;
+        for(int i=Block(p.X-r);i<=Block(p.X+r);i++)for(int j=Block(p.Y-r);j<=Block(p.Y+r);j++) {
+            if(!grid.TryGetValue((i,j),out var group))continue;
+            foreach(var f in group) {
+                var q=f.face.Center;
+                if(q.Z-Shallow>=bottom || (q.X-p.X)*(q.X-p.X)+(q.Y-p.Y)*(q.Y-p.Y)>r*r)continue;
+                float water=At(q,float.MinValue,top);
+                if(water==float.MinValue || water-Shallow>=bottom)continue;
+                if(route.SurfaceAt(q,false,water+Shallow,p.Z+Floors.Headroom)==null)
+                    bottom=(float)Math.Floor(water-Shallow);
+            }
+        }
+        return bottom;
     }
     public (float bottom,float top) Range(float low,float high,float floor,bool auto) {
-        if(auto) {
-            // Distant underground reservoirs must not tint the background of another floor.
-            high=Math.Min(high,floor+Shallow);
-            low=Math.Max(low,seaMax.Z!=float.MinValue && high>=seaMax.Z?seaMin.Z:floor-Floors.Headroom);
-        }
+        if(auto)high=Math.Min(high,floor+Shallow);
         float bottom=float.MaxValue,top=float.MinValue;
         if(low>high)return (bottom,top);
         foreach(var b in bands) {

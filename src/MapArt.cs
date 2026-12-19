@@ -444,7 +444,7 @@ sealed class MapArt : IDisposable {
     }
     public void Draw(Graphics g,Size size) {
         Size=size;int start=0;
-        if(Mini)miniLow=World.Water.Below(new V(Player.Point.X,Player.Point.Y,FloorZ));
+        if(Mini)miniLow=World.Water.Below(new V(Player.Point.X,Player.Point.Y,FloorZ),Route);
         waterRange=WorldView && Depth?.Limited!=true?(float.MaxValue,float.MinValue):
             World.Water.Range(Lower,Upper,FloorZ,Mini || Depth==null || Depth.Automatic);
         bool persistent=Trail.Available && Trail.Keep;
