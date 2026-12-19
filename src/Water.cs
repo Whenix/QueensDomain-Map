@@ -9,38 +9,53 @@ using V=Vector3;
 sealed class WaterMap {
     public const float Shallow=.65f;
     const int Cell=32;
-    readonly Dictionary<(int,int),List<Face>> grid=new Dictionary<(int,int),List<Face>>();
-    readonly List<Face> faces=new List<Face>();
-    readonly List<(V min,V max)> basins=new List<(V,V)>();
-    V basinMin=new V(float.MaxValue),basinMax=new V(float.MinValue);
-    // A lake's cutouts are dry land. Use its extent for the slider, its triangles for the shoreline.
-    public void EndMesh() {
-        if(basinMin.Z<=basinMax.Z)basins.Add((basinMin,basinMax));
-        basinMin=new V(float.MaxValue);basinMax=new V(float.MinValue);
+    sealed class Patch {
+        public V min,max;
+        public Face face;
     }
+    readonly Dictionary<(int,int),List<Patch>> grid=new Dictionary<(int,int),List<Patch>>();
+    readonly List<Patch> faces=new List<Patch>();
+    V seaMin=new V(float.MaxValue),seaMax=new V(float.MinValue);
+    readonly List<(float low,float high)> bands=new List<(float,float)>();
+    public void Finish() {
+        faces.Sort((a,b)=>a.min.Z.CompareTo(b.min.Z));
+        foreach(var f in faces) {
+            int i=bands.Count-1;
+            if(i<0 || f.min.Z>bands[i].high)bands.Add((f.min.Z,f.max.Z));
+            else bands[i]=(bands[i].low,Math.Max(bands[i].high,f.max.Z));
+        }
+    }
+    // Only the ocean surrounds an island. Other water must be directly underneath the player.
     public float Below(V p) {
         float z=At(p,float.MinValue,p.Z+Shallow);
-        foreach(var (min,max) in basins) {
-            if(p.X<min.X || p.X>max.X || p.Y<min.Y || p.Y>max.Y || min.Z>p.Z+Shallow)continue;
-            z=Math.Max(z,min.Z);
-        }
+        if(p.X>=seaMin.X && p.X<=seaMax.X && p.Y>=seaMin.Y && p.Y<=seaMax.Y && p.Z+Shallow>=seaMax.Z)
+            z=Math.Max(z,seaMax.Z);
         return z==float.MinValue?z:(float)Math.Floor(z-Shallow);
     }
-    public float Ceiling(float low,float high) {
-        float z=float.MinValue;
-        foreach(var (min,max) in basins)
-            if(min.Z<=high && max.Z>=low)z=Math.Max(z,Math.Min(max.Z,high));
-        return z;
+    public (float bottom,float top) Range(float low,float high,float floor,bool auto) {
+        if(auto) {
+            // Distant underground reservoirs must not tint the background of another floor.
+            high=Math.Min(high,floor+Shallow);
+            low=Math.Max(low,seaMax.Z!=float.MinValue && high>=seaMax.Z?seaMin.Z:floor-Floors.Headroom);
+        }
+        float bottom=float.MaxValue,top=float.MinValue;
+        if(low>high)return (bottom,top);
+        foreach(var b in bands) {
+            if(b.low>high)break;
+            if(b.high<low)continue;
+            bottom=Math.Min(bottom,Math.Max(low,b.low));top=Math.Max(top,Math.Min(high,b.high));
+        }
+        return (bottom,top);
     }
     static int Block(float x)=>(int)Math.Floor(x/Cell);
-    public void Add(V a,V b,V c) {
+    public void Add(V a,V b,V c,bool ocean=false) {
         V min=V.Min(a,V.Min(b,c)),max=V.Max(a,V.Max(b,c));
-        basinMin=V.Min(basinMin,min);basinMax=V.Max(basinMax,max);
-        var f=new Face{Center=(a+b+c)/3,Corners=new[]{a,b,c},Material=Surface.DeepWater};
+        if(ocean){seaMin=V.Min(seaMin,min);seaMax=V.Max(seaMax,max);}
+        var f=new Patch{min=min,max=max,face=new Face{Center=(a+b+c)/3,Corners=new[]{a,b,c},Material=Surface.DeepWater}};
         faces.Add(f);
         // Ocean triangles can be much larger than a whole minimap.
         for(int i=Block(min.X);i<=Block(max.X);i++)for(int j=Block(min.Y);j<=Block(max.Y);j++) {
-            if(!grid.TryGetValue((i,j),out var group))grid[(i,j)]=group=new List<Face>();
+            if(!grid.TryGetValue((i,j),out var group))grid[(i,j)]=group=new List<Patch>();
             group.Add(f);
         }
     }
@@ -48,22 +63,79 @@ sealed class WaterMap {
         float best=float.MinValue;
         if(low>high || !grid.TryGetValue((Block(p.X),Block(p.Y)),out var group))return best;
         foreach(var f in group) {
-            if(f.Center.Z<low || f.Center.Z>high)continue;
-            var a=f.Corners[0];var u=f.Corners[1]-a;var v=f.Corners[2]-a;var q=p-a;
-            float det=u.X*v.Y-u.Y*v.X,s=q.X*v.Y-q.Y*v.X,t=u.X*q.Y-u.Y*q.X;
-            if(s<-.00001f || t<-.00001f || s+t>det+.00001f)continue;
-            float z=a.Z+(s*u.Z+t*v.Z)/det;
+            if(f.max.Z<low || f.min.Z>high || f.max.Z<=best || p.X<f.min.X || p.X>f.max.X || p.Y<f.min.Y || p.Y>f.max.Y)continue;
+            var tri=f.face.Corners;
+            float z=Height(p,tri[0],tri[1],tri[2]);
             if(z>=low && z<=high && z>best)best=z;
         }
         return best;
     }
+    static float Height(V p,V a,V b,V c) {
+        var u=b-a;var v=c-a;var q=p-a;
+        float det=u.X*v.Y-u.Y*v.X;
+        if(Math.Abs(det)<.000001f)return float.MinValue;
+        float s=(q.X*v.Y-q.Y*v.X)/det,t=(u.X*q.Y-u.Y*q.X)/det;
+        return s<-.00001f || t<-.00001f || s+t>1.00001f?float.MinValue:a.Z+s*u.Z+t*v.Z;
+    }
+    public static float HeightAt(Face ground,V p) {
+        var a=ground.Corners[ground.Corners.Length-1];
+        foreach(var b in ground.Corners) {
+            float z=Height(p,a,b,ground.Center);
+            if(z!=float.MinValue)return z;
+            a=b;
+        }
+        return ground.Center.Z;
+    }
     public void Collect(List<(Face,Surface)> layer,V center,float w,float h,float low,float high) {
         foreach(var f in faces) {
-            if(f.Center.Z<low || f.Center.Z>high)continue;
-            var a=f.Corners[0];var b=f.Corners[1];var c=f.Corners[2];
-            if(Math.Min(a.X,Math.Min(b.X,c.X))>center.X+w || Math.Max(a.X,Math.Max(b.X,c.X))<center.X-w ||
-               Math.Min(a.Y,Math.Min(b.Y,c.Y))>center.Y+h || Math.Max(a.Y,Math.Max(b.Y,c.Y))<center.Y-h)continue;
-            layer.Add((f,Surface.DeepWater));
+            if(f.max.Z<low || f.min.Z>high || f.min.X>center.X+w || f.max.X<center.X-w ||
+               f.min.Y>center.Y+h || f.max.Y<center.Y-h)continue;
+            if(f.min.Z>=low && f.max.Z<=high)layer.Add((f.face,Surface.DeepWater));
+            else {
+                var v=f.face.Corners;
+                Slice(layer,v[0],v[1],v[2],low,high,Surface.DeepWater);
+            }
+        }
+    }
+    // Split the same triangles used for drawing at the two actual heights, even on a slope.
+    static V[] Clip(V[] input,float z,bool above) {
+        var output=new List<V>(input.Length+1);
+        V a=input[input.Length-1];
+        foreach(V b in input) {
+            if((a.Z<z && b.Z>z) || (a.Z>z && b.Z<z)) {
+                var crossing=V.Lerp(a,b,(z-a.Z)/(b.Z-a.Z));
+                crossing.Z=z;
+                output.Add(crossing);
+            }
+            if(above?b.Z>=z:b.Z<=z)output.Add(b);
+            a=b;
+        }
+        return output.ToArray();
+    }
+    static void Slice(List<(Face,Surface)> layer,V a,V b,V c,float low,float high,Surface type) {
+        float min=Math.Min(a.Z,Math.Min(b.Z,c.Z)),max=Math.Max(a.Z,Math.Max(b.Z,c.Z));
+        if(max<low || min>high || low>high)return;
+        var points=new[]{a,b,c};
+        if(min<low)points=Clip(points,low,true);
+        if(points.Length<3)return;
+        if(max>high)points=Clip(points,high,false);
+        if(points.Length<3)return;
+        var center=V.Zero;
+        foreach(var p in points)center+=p;
+        layer.Add((new Face{Center=center/points.Length,Corners=points,Material=type},type));
+    }
+    public static void Shore(List<(Face,Surface)> layer,Face ground,float level,float low,float high) {
+        float min=ground.Center.Z,max=min;
+        foreach(var v in ground.Corners){min=Math.Min(min,v.Z);max=Math.Max(max,v.Z);}
+        float bottom=Math.Max(low,level-Shallow);
+        if(max<bottom)return;
+        if(min>=level){layer.Add((ground,ground.Material));return;}
+        if(min>=bottom && max<=level){layer.Add((ground,Surface.Water));return;}
+        var a=ground.Corners[ground.Corners.Length-1];
+        foreach(var b in ground.Corners) {
+            Slice(layer,a,b,ground.Center,bottom,level,Surface.Water);
+            Slice(layer,a,b,ground.Center,level,high,ground.Material);
+            a=b;
         }
     }
 }

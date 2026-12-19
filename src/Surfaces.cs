@@ -19,6 +19,16 @@ sealed partial class World {
     // Match the centre of each walkable polygon to the surface directly beneath it.
     void ReadSurfaces(GamePak pak) {
         var cache=new Dictionary<string,Surface>();
+        var placements=new Dictionary<string,V>(StringComparer.OrdinalIgnoreCase);
+        foreach(var path in pak.Paths) {
+            if(!path.StartsWith(Maps) || !path.EndsWith(".umap") || path.Contains("Cutscene"))continue;
+            var name=Path.GetFileNameWithoutExtension(path);
+            if(name.Length<4 || name[3]!='_' || !int.TryParse(name.Substring(0,3),out int zone) || zone<50 || zone>=900)continue;
+            try {new Level(pak,path).WaterPlacements(placements);}
+            catch(InvalidDataException) { /* Optional level. Skip unverified water transforms. */ }
+        }
+        V waterOffset=V.Zero;
+        bool placed=false,ocean=false;
         var cells=new Dictionary<(int,int),List<int>>();
         var gap=Enumerable.Repeat(.68f,Ground.Count).ToArray();
         int Cell(float v)=>(int)Math.Floor(v/2.5f);
@@ -31,7 +41,12 @@ sealed partial class World {
         void Match(V a,V b,V c,Surface material){
             V u=b-a,v=c-a,n=V.Cross(u,v);
             if(Math.Abs(n.Z)<.0001f || n.Z*n.Z<.25f*n.LengthSquared())return;
-            if(material==Surface.Water && n.Z>0 && n.Z*n.Z>=.95f*n.LengthSquared())Water.Add(a,b,c);
+            // Water is a separate layer. Never bake its colour into the floor or adjacent vertices.
+            if(material==Surface.Water) {
+                if(placed && n.Z>0 && n.Z*n.Z>=.95f*n.LengthSquared())
+                    Water.Add(a+waterOffset,b+waterOffset,c+waterOffset,ocean);
+                return;
+            }
             int left=Cell(Math.Min(a.X,Math.Min(b.X,c.X))),right=Cell(Math.Max(a.X,Math.Max(b.X,c.X)));
             int top=Cell(Math.Min(a.Y,Math.Min(b.Y,c.Y))),bottom=Cell(Math.Max(a.Y,Math.Max(b.Y,c.Y)));
             if(right-left>80 || bottom-top>80)return;
@@ -55,22 +70,48 @@ sealed partial class World {
             }
         }
         foreach(var file in pak.Paths) {
-            if(!file.EndsWith(".uexp") || pak.Length(file)<22000 ||
+            if(!file.EndsWith(".uexp") ||
                !(file.StartsWith(Content+"RuinsLevel/") || file.StartsWith(Content+"OtherWorld/")))continue;
+            string id=Path.GetFileNameWithoutExtension(file);
+            placed=placements.TryGetValue(id,out waterOffset);
+            int length=pak.Length(file);
+            if(length<28 || (!placed && length<22000))continue;
+            ocean=id=="RuinsLevel_00_Part_00_water";
             string header=Path.ChangeExtension(file,"uasset");
             if(!pak.Has(header) || file.Contains("/Intro/") || file.Contains("PPC") || file.Contains("_Sky_"))continue;
             try {
                 var mesh=new Level(pak,header,true);
-                // SipehaWorld has its own ocean in a separate coordinate system.
-                if(file.Contains("/SipehaWorld/"))
-                    mesh.ReadSurfaceMesh(pak,file,cache,(a,b,c,m)=>{if(m!=Surface.Water)Match(a,b,c,m);});
-                else mesh.ReadSurfaceMesh(pak,file,cache,Match);
+                mesh.ReadSurfaceMesh(pak,file,cache,Match);
             } catch(InvalidDataException) { /* Optional material data. Retain the navigation surface. */ }
-            Water.EndMesh();
         }
+        Water.Finish();
     }
 
     sealed partial class Level {
+        public void WaterPlacements(Dictionary<string,V> offsets) {
+            for(int i=1;i<=count;i++) {
+                if(Name(I(header,Obj(i)+12))!="PersistentLevel")continue;
+                int root=Ref(i,"RootComponent");
+                if(root<=0)continue;
+                var mesh=Name(Ref(root,"StaticMesh"));
+                if(mesh.IndexOf("water",StringComparison.OrdinalIgnoreCase)<0 &&
+                   mesh.IndexOf("swamp",StringComparison.OrdinalIgnoreCase)<0)continue;
+                if(Ref(root,"AttachParent")!=0 || Name(i).IndexOf("shadow",StringComparison.OrdinalIgnoreCase)>=0)continue;
+                V Read(string key,V fallback) {
+                    int p=Field(root,key,"StructProperty");
+                    if(p<0 || I(body,p+16)!=12)return fallback;
+                    p+=49;
+                    return new V(F(body,p),F(body,p+4),F(body,p+8));
+                }
+                if(Read("RelativeScale3D",V.One)!=V.One || Read("RelativeRotation",V.Zero)!=V.Zero)continue;
+                V pos=Read("RelativeLocation",V.Zero);
+                var v=Project(pos.X,pos.Y,pos.Z);
+                if(!(v.LengthSquared()<16000000))continue;
+                // Some levels place a second copy 13–40 metres below the rendered water.
+                if(!offsets.TryGetValue(mesh,out var old) || v.Z>old.Z)offsets[mesh]=v;
+            }
+        }
+
         static Surface Material(GamePak pak,string path) {
             if(!path.StartsWith("/Game/"))return Surface.Unknown;
             string key=Content+path.Substring(6)+".uasset";

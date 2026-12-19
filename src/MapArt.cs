@@ -27,21 +27,25 @@ sealed class MapArt : IDisposable {
     public DepthRange Depth;
     public bool WorldView;
     public bool LimitToFloor=>ThisFloorOnly && !WorldView;
-    float miniLow=float.MinValue,waterTop=float.MinValue,lastWater;
+    float miniLow=float.MinValue;
+    (float bottom,float top) waterRange,lastWater;
     public float Lower=>Mini?miniLow:Depth==null || Depth.Low==Depth.Min?float.MinValue:Depth.Low;
     public float Upper=>Mini || Depth==null || Depth.Automatic?FloorZ+Floors.Headroom:Depth.High==Depth.Max?float.MaxValue:Depth.High;
     public float FocusZ=>Math.Max(Lower,Math.Min(Upper,FloorZ));
     bool VisibleAt(V p)=>p.Z>=Lower && p.Z<=Upper && (!LimitToFloor || Math.Abs(p.Z-FocusZ)<=Floors.SameFloor) &&
-        (p.Z+WaterMap.Shallow>=waterTop || p.Z+WaterMap.Shallow>=World.Water.At(p,Lower,waterTop));
+        (p.Z+WaterMap.Shallow>=waterRange.top || p.Z+WaterMap.Shallow>=WaterAt(p));
+    float WaterAt(V p)=>World.Water.At(p,waterRange.bottom,waterRange.top);
     public V? Target(Point pixel) {
         var mark=Hit(pixel);
         if(mark!=null)return mark.Point;
         var p=Position(pixel);
-        float water=World.Water.At(p,Lower,waterTop);
+        float water=WaterAt(p);
         if(water!=float.MinValue) {
-            var face=Route.SurfaceAt(p,LimitToFloor,Math.Max(Lower,water-WaterMap.Shallow),Upper);
+            var face=Route.SurfaceAt(p,LimitToFloor,Lower,Upper);
             if(face==null)return null;
-            return new V(p.X,p.Y,face.Center.Z);
+            float floor=WaterMap.HeightAt(face,p);
+            if(floor<water-WaterMap.Shallow)return null;
+            return new V(p.X,p.Y,floor);
         }
         var target=Route.Snap(p,LimitToFloor,Lower,Upper);
         return VisibleAt(target)?target:(V?)null;
@@ -100,8 +104,8 @@ sealed class MapArt : IDisposable {
             trailLayer.Dispose();trailLayer=null;cachedTrail.Clear();
         }
         bool moved=resized || lastScale!=Scale || Math.Abs(dx)>margin*factor || Math.Abs(dy)>margin*factor;
-        bool floorChanged=lastFloor!=FloorZ || lastMode!=LimitToFloor || lastWorld!=WorldView || lastLower!=Lower || lastUpper!=Upper || lastWater!=waterTop;
-        bool redrawTrail=cacheTrail && (moved || trailLayer==null || lastLower!=Lower || lastWater!=waterTop || !TrailMatches(floorChanged));
+        bool floorChanged=lastFloor!=FloorZ || lastMode!=LimitToFloor || lastWorld!=WorldView || lastLower!=Lower || lastUpper!=Upper || lastWater!=waterRange;
+        bool redrawTrail=cacheTrail && (moved || trailLayer==null || lastLower!=Lower || lastWater!=waterRange || !TrailMatches(floorChanged));
         if(moved || floorChanged || redrawTrail) {
             if(moved){anchor=Center;dx=dy=0;}
             var size=Size;var center=Center;
@@ -119,7 +123,7 @@ sealed class MapArt : IDisposable {
                     }
                 }
             } finally {Size=size;Center=center;}
-            lastScale=Scale;lastFloor=FloorZ;lastMode=LimitToFloor;lastWorld=WorldView;lastLower=Lower;lastUpper=Upper;lastWater=waterTop;
+            lastScale=Scale;lastFloor=FloorZ;lastMode=LimitToFloor;lastWorld=WorldView;lastLower=Lower;lastUpper=Upper;lastWater=waterRange;
         }
         var state=g.Save();g.ResetTransform();
         g.DrawImageUnscaled(backdrop,dx-factor*margin,dy-factor*margin);
@@ -134,16 +138,24 @@ sealed class MapArt : IDisposable {
         float w=Size.Width*.5f/Scale,h=Size.Height*.5f/Scale;
         bool detail=Scale>TerrainInk.DetailZoom;
         float low=Lower,high=Upper,focus=FocusZ;
-        if(waterTop!=float.MinValue)World.Water.Collect(layers[TerrainInk.Steps],Center,w,h,low,waterTop);
+        if(waterRange.top!=float.MinValue)
+            World.Water.Collect(layers[TerrainInk.Steps],Center,w,h,waterRange.bottom,waterRange.top);
         void Add(Face f,bool walkable) {
             if(f.Center.Z<low || f.Center.Z>high)return;
-            var paint=f.Material;
-            if(f.Center.Z<=waterTop) {
-                float water=World.Water.At(f.Center,low,waterTop);
-                if(f.Center.Z<water-WaterMap.Shallow)return;
-                if(walkable && f.Center.Z<=water)paint=Surface.Water;
+            var layer=layers[TerrainInk.Depth(f.Center.Z-focus,LimitToFloor)];
+            if(f.Center.Z<=waterRange.top || (walkable && Crosses(f,waterRange.top))) {
+                float water=WaterAt(f.Center);
+                if(water!=float.MinValue) {
+                    if(walkable){WaterMap.Shore(layer,f,water,low,high);return;}
+                    if(f.Center.Z<water-WaterMap.Shallow)return;
+                }
             }
-            layers[TerrainInk.Depth(f.Center.Z-focus,LimitToFloor)].Add((f,paint));
+            layer.Add((f,f.Material));
+        }
+        bool Crosses(Face f,float z) {
+            if(z==float.MinValue)return false;
+            foreach(var v in f.Corners)if(v.Z<z)return true;
+            return false;
         }
         foreach(var f in World.NearMetal(Center.X,Center.Y,w,h))Add(f,false);
         foreach(int i in World.Near(Center.X,Center.Y,w,h))Add(World.Ground[i],true);
@@ -433,7 +445,8 @@ sealed class MapArt : IDisposable {
     public void Draw(Graphics g,Size size) {
         Size=size;int start=0;
         if(Mini)miniLow=World.Water.Below(new V(Player.Point.X,Player.Point.Y,FloorZ));
-        waterTop=WorldView && Depth?.Limited!=true?float.MinValue:World.Water.Ceiling(Lower,Math.Min(Upper,FocusZ+WaterMap.Shallow));
+        waterRange=WorldView && Depth?.Limited!=true?(float.MaxValue,float.MinValue):
+            World.Water.Range(Lower,Upper,FloorZ,Mini || Depth==null || Depth.Automatic);
         bool persistent=Trail.Available && Trail.Keep;
         bool dense=Mini && persistent && Trail.Samples.Count>2048;
         using(var transform=g.Transform) {

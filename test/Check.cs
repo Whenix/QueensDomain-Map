@@ -221,8 +221,43 @@ class Check {
        var shore=new Vector3(-1.31f,15.86f,-1.31f);
        var seaPoint=shore+new Vector3(1.44f,6,0);
        var seaLevel=m.Water.At(seaPoint,float.MinValue,0);
-       if(Math.Abs(seaLevel+1.125f)>.02f || m.Ground.Any(f=>f.Material==Surface.DeepWater) ||
+       if(Math.Abs(seaLevel+1.125f)>.02f || m.Ground.Any(f=>f.Material==Surface.DeepWater || f.Material==Surface.Water) ||
           m.Water.Below(gap)!=float.MinValue)throw new Exception("Ocean geometry or dry fallback");
+       // Check independent water heights, including a translated pool and small collision meshes.
+       foreach(var p in new[]{new Vector3(69.9f,-125.8f,-18.925f),new Vector3(-138.2f,-1.5f,-48.556f),
+           new Vector3(201.1f,19.4f,-75.225f),new Vector3(125.5f,-243,-92.493f),new Vector3(243.7f,188,-181.955f),
+           new Vector3(-448.3f,564.8f,-442.949f)}) {
+           if(Math.Abs(m.Water.At(p,p.Z-1,p.Z+1)-p.Z)>.02f)throw new Exception("Water placement "+p);
+       }
+       var waterFaces=new List<(Face face,Surface paint)>();
+       for(int high=-530;high<=240;high++) {
+           var range=m.Water.Range(high-1,high,0,false);
+           waterFaces.Clear();
+           m.Water.Collect(waterFaces,Vector3.Zero,2200,2200,range.bottom,range.top);
+           if(waterFaces.Any(f=>f.face.Corners.Any(v=>v.Z<high-1 || v.Z>high)))throw new Exception("Water outside slider at "+high);
+       }
+       var labRange=m.Water.Range(-431,-317,-329,true);
+       if(labRange.top>=labRange.bottom)throw new Exception("Remote water leaked into underground view");
+       Console.WriteLine("Separate water levels, automatic underground view and 771 manual bands OK");
+       var slopeCenter=new Vector3(-67,-133,-.7f);
+       using(var coast=new MapArt(m,new Trail(keep:false),new Route(m),true) {
+           Center=slopeCenter,FloorZ=slopeCenter.Z,Scale=12,Live=true,
+           Player=new Pose(0,0,0,-45){Point=slopeCenter+new Vector3(0,0,.9f)}})
+       using(var image=new Bitmap(632,632))using(var g=Graphics.FromImage(image)) {
+           coast.Draw(g,image.Size);
+           void ShorePoint(int x,int y,Surface expected,float? height) {
+               var pixel=Point.Round(coast.Screen(new Vector3(x,y,0)));
+               var target=coast.Target(pixel);
+               if(image.GetPixel(pixel.X,pixel.Y)!=TerrainInk.Fill(expected,0) || height.HasValue!=target.HasValue ||
+                  height.HasValue && Math.Abs(target.Value.Z-height.Value)>.04f)
+                   throw new Exception("Shore colour or target at "+pixel);
+           }
+           // All three points are inside the same ten-metre navigation polygon.
+           ShorePoint(-62,-141,Surface.Sand,-.83f);
+           ShorePoint(-65,-144,Surface.Water,-1.38f);
+           ShorePoint(-68,-149,Surface.DeepWater,null);
+           Console.WriteLine("One sloping sand polygon: dry sand, shallows and deep water OK");
+       }
        using(var beach=new MapArt(m,new Trail(keep:false),new Route(m),false) {
            Player=new Pose(0,0,0,166){Point=shore+new Vector3(0,0,.9f)},Live=true,
            Center=shore,FloorZ=shore.Z,Scale=9,Depth=new DepthRange(m)})

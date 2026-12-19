@@ -10,7 +10,7 @@ sealed class TerrainInk {
     static readonly Color[] colors={
         Color.FromArgb(130,145,137), Color.FromArgb(143,151,143), Color.FromArgb(155,161,148),
         Color.FromArgb(119,148,121), Color.FromArgb(188,164,122), Color.FromArgb(160,132,101),
-        Color.FromArgb(113,146,154), Color.FromArgb(162,112,97), Color.FromArgb(114,214,209),
+        Color.FromArgb(113,146,154), Color.FromArgb(162,112,97), Color.FromArgb(95,175,175),
         Color.FromArgb(26,94,106)
     };
     // Quarter-metre buckets nearby, metre buckets farther away. No lower height cutoff.
