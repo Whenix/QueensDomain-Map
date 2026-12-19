@@ -62,13 +62,23 @@ class Game {
 class Receiver {
     [DllImport("kernel32.dll",SetLastError=true)]
     static extern bool GetNamedPipeClientProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe,out uint pid);
-    public volatile int GamePid;
+    sealed class Session {
+        public readonly int Pid;
+        public volatile Pose Latest;
+        public volatile byte[] Loot;
+        public Session(int pid){Pid=pid;}
+    }
+    volatile Session session=new Session(0);
+    public int GamePid {
+        get=>session.Pid;
+        set {if(value!=session.Pid)session=new Session(value);}
+    }
     readonly string pipeName;
     public Receiver(string name="QueensMap_Position_v2"){pipeName=name;}
-    volatile Pose latest;
+    public byte[] Loot=>session.Loot;
     public void Start() => new Thread(Serve){IsBackground=true, Name="QueensMap position"}.Start();
     public Pose Read() {
-        var p=latest;
+        var p=session.Latest;
         return p!=null && unchecked((uint)(Environment.TickCount-p.Tick))<550 && p.Valid?p:null;
     }
     void Serve() {
@@ -80,19 +90,22 @@ class Receiver {
                 using(var pipe=new NamedPipeServerStream(pipeName,PipeDirection.InOut,1,PipeTransmissionMode.Byte,
                       PipeOptions.None,4096,4096,access)) {
                     pipe.WaitForConnection();
-                    if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out uint pid) || pid==0 || pid!=GamePid)continue;
+                    var current=session;
+                    if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out uint pid) || pid==0 || pid!=current.Pid)continue;
                     // New clients close after a sample. Already running 1.0 clients keep writing on the same handle.
-                    var packet=new byte[17];
-                    int used=0;
-                    while(GamePid==pid) {
-                        int n=pipe.Read(packet,used,packet.Length-used);
-                        if(n==0)break;
-                        used+=n;
-                        if(used!=packet.Length)continue;
+                    using(var reader=new BinaryReader(pipe,Encoding.UTF8,true))
+                    while(current==session) {
+                        var packet=reader.ReadBytes(17);
+                        if(packet.Length!=17 || packet[16]>3)break;
                         var next=new Pose(BitConverter.ToSingle(packet,0),BitConverter.ToSingle(packet,4),
-                            BitConverter.ToSingle(packet,8),BitConverter.ToSingle(packet,12)){Flags=packet[16]};
-                        if(next.Valid && next.Flags<=1)latest=next;
-                        used=0;
+                            BitConverter.ToSingle(packet,8),BitConverter.ToSingle(packet,12)){Flags=(byte)(packet[16]&1)};
+                        if(!next.Valid)break;
+                        current.Latest=next;
+                        if((packet[16]&2)==0)continue;
+                        int length=reader.ReadUInt16();
+                        if(length<17 || length>LootFeed.MaxBytes)break;
+                        var status=reader.ReadBytes(length);
+                        if(status.Length==length)current.Loot=status;
                     }
                 }
             } catch(IOException) {Thread.Sleep(100);}
@@ -102,6 +115,7 @@ class Receiver {
 }
 
 class Progress {
+    const float MatchRadius=12;
     public Pose Anchor;
     public string Slot, Filename;
     public DateTime Modified;
@@ -119,44 +133,83 @@ class Progress {
             return BitConverter.ToString(profile,0,8).Replace("-","")+"-"+world;
         }
     }
+    public static (Progress next,string legacy) Scan(V position,DateTime since,Progress current,IEnumerable<FileInfo> source=null) {
+        try {
+            var files=(source??Files()).ToList();
+            var recent=files.Where(f=>f.LastWriteTimeUtc>=since);
+            Progress next;
+            if(current==null) {
+                next=Match(position,recent);
+                if(next==null)return default;
+            } else {
+                var file=recent.FirstOrDefault(f=>SlotOf(f)==current.Slot);
+                if(file==null || (file.FullName==current.Filename && file.LastWriteTimeUtc==current.Modified))return default;
+                next=Load(file);
+            }
+            string profile=Path.GetDirectoryName(next.Filename);
+            bool single=files.All(f=>string.Equals(f.DirectoryName,profile,StringComparison.OrdinalIgnoreCase));
+            return (next,single?next.Slot.Split('-').Last():null);
+        } catch(Exception e) when(e is IOException || e is InvalidDataException || e is ArgumentException || e is UnauthorizedAccessException) {
+            return default;
+        }
+    }
     public static Progress Match(V start,IEnumerable<FileInfo> files=null) {
-        Progress best=null;float distance=12;
+        Progress best=null;float distance=MatchRadius;
         foreach(var file in files??Files()) {
             try {
-                var candidate=Load(file);float d=V.Distance(start,candidate.Anchor.Point);
-                if(d<12 && best!=null && best.Slot!=candidate.Slot)return null;
+                var candidate=Load(file,start);
+                if(candidate==null)continue;
+                if(best!=null && best.Slot!=candidate.Slot)return null;
+                float d=V.Distance(start,candidate.Anchor.Point);
                 if(d<distance){best=candidate;distance=d;}
             } catch(Exception e) when(e is InvalidDataException || e is IOException || e is ArgumentException || e is UnauthorizedAccessException) {}
         }
         return best;
     }
-    public static Progress Load(FileInfo file) {
-        byte[] b;
+    static int Find(string raw,string s,int from=0) {
+        int n=raw.IndexOf(s+"\0",from,StringComparison.Ordinal);
+        if(n<0)throw new InvalidDataException();return n;
+    }
+    static Pose ReadAnchor(byte[] b,string raw,int loc) {
+        int vector=Find(raw,"Vector",Find(raw,"Translation",loc))+24,rot=Find(raw,"Quat",loc)+22;
+        if(vector-loc>512 || rot>vector || vector>b.Length-12 || rot>b.Length-16)throw new InvalidDataException();
+        float F(int p)=>GamePak.F(b,p);
+        var anchor=new Pose(F(vector),F(vector+4),F(vector+8),(float)(Math.Atan2(F(rot+8),F(rot+12))*360/Math.PI));
+        if(!anchor.Valid)throw new InvalidDataException();
+        return anchor;
+    }
+    public static Progress Load(FileInfo file,V? near=null) {
+        const int prefixSize=16384;
+        byte[] b;var encoding=Encoding.GetEncoding(28591);
         using(var stream=new FileStream(file.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
         using(var r=new BinaryReader(stream)) {
-            if(stream.Length>32<<20 || stream.Length<1024)throw new InvalidDataException();
-            b=r.ReadBytes((int)stream.Length);
+            long length=stream.Length;
+            if(length>32<<20 || length<1024)throw new InvalidDataException();
+            // Reject distant saves from the prefix only when the entire transform fits.
+            if(near.HasValue && length>prefixSize) {
+                var header=r.ReadBytes(prefixSize);
+                string text=encoding.GetString(header);
+                int loc=text.IndexOf("SaveLocation\0",StringComparison.Ordinal);
+                if(loc>=0 && loc+512+16<=header.Length &&
+                   V.Distance(near.Value,ReadAnchor(header,text,loc).Point)>=MatchRadius)return null;
+                stream.Position=0;
+            }
+            b=r.ReadBytes((int)length);
+            if(b.Length!=length)throw new EndOfStreamException();
         }
-        string raw=Encoding.GetEncoding(28591).GetString(b);
+        string raw=encoding.GetString(b);
         if(!raw.StartsWith("GVAS",StringComparison.Ordinal))throw new InvalidDataException();
-        int Find(string s,int from=0) {
-            int n=raw.IndexOf(s+"\0",from,StringComparison.Ordinal);
-            if(n<0)throw new InvalidDataException(); return n;
-        }
-        int loc=Find("SaveLocation"), vector=Find("Vector",Find("Translation",loc))+24,rot=Find("Quat",loc)+22;
-        if(vector-loc>512 || rot>vector)throw new InvalidDataException();
-        float F(int p)=>GamePak.F(b,p);
-        var result=new Progress { Slot=SlotOf(file), Filename=file.FullName,Modified=file.LastWriteTimeUtc,
-            Anchor=new Pose(F(vector),F(vector+4),F(vector+8),(float)(Math.Atan2(F(rot+8),F(rot+12))*360/Math.PI)) };
-        if(!result.Anchor.Valid)throw new InvalidDataException();
-        int a=Find("SavableActorStates")+83;
+        var anchor=ReadAnchor(b,raw,Find(raw,"SaveLocation"));
+        if(near.HasValue && V.Distance(near.Value,anchor.Point)>=MatchRadius)return null;
+        var result=new Progress {Slot=SlotOf(file),Filename=file.FullName,Modified=file.LastWriteTimeUtc,Anchor=anchor};
+        int a=Find(raw,"SavableActorStates")+83;
         int count=GamePak.I(b,a);
         if(count<0 || count>(b.Length-a-4)/20)throw new InvalidDataException();
         for(int i=0,p=a+4;i<count;i++,p+=20)
             if(GamePak.I(b,p+16)!=0)result.Unlocked.Add(BitConverter.ToString(b,p,16));
         foreach(string field in new[]{"UnlockedTeleporters","SavePointsVisited"}){
             int tag=raw.IndexOf(field+"\0",StringComparison.Ordinal); if(tag<0)continue;
-            int p=Find("ObjectProperty",tag)+16;
+            int p=Find(raw,"ObjectProperty",tag)+16;
             int entries=GamePak.I(b,p);p+=4;
             if(entries<0 || entries>1000)throw new InvalidDataException();
             for(int i=0;i<entries;i++)result.Unlocked.Add(GamePak.Str(b,ref p).Split('.').Last());
@@ -176,8 +229,10 @@ class Trail {
     const int MaxSamples=60000;
     public const int LifetimeMs=10000;
     readonly string directory;
+    public string DirectoryPath=>directory;
     string Preference=>Path.Combine(directory,"keep-trail.enabled");
     public bool Keep {get;private set;}
+    public bool Available {get;private set;}=true;
     public readonly List<(V point,int tick)> Recent=new List<(V,int)>();
     public List<V> Samples {get;private set;}=new List<V>();
     public List<Landmark> Pins {get;private set;}=new List<Landmark>();
@@ -210,6 +265,7 @@ class Trail {
     }
     public void Add(V pos)=>Add(pos,Environment.TickCount);
     public void Add(V pos,int now) {
+        if(!Available)return;
         // Recent points are memory-only. The persistent track never receives them retroactively.
         float d=Recent.Count==0?0:V.Distance(Recent[Recent.Count-1].point,pos);
         if(!gap && Recent.Count>0 && d<.85f)return;
@@ -227,13 +283,18 @@ class Trail {
         if(Samples.Count>MaxSamples)Samples.RemoveRange(0,5000);
     }
     public void Pin(V pos) {
-        var near=Pins.FirstOrDefault(x=>V.Distance(x.Point,pos)<3);
+        if(!Available || (!World.Valid(pos) && pos!=V.Zero))return;
+        var near=Pins.FirstOrDefault(x=>V.DistanceSquared(x.Point,pos)<9);
         if(near!=null)Pins.Remove(near);
         else if(Pins.Count<512)Pins.Add(new Landmark {Point=pos,Kind=Kind.Pin,Name="我的标记"});
+        else return;
         dirty=true;Save();
     }
     public bool Load(string slot,string legacy=null) {
-        if(slot==Slot)return true;
+        Recent.Clear();gap=true;
+        Available=slot==Slot;
+        if(Available)return true;
+        // Keep unsaved data for a retry, but never display or edit it in another session.
         if(!Save())return false;
         var incoming=new Trail(directory){Slot=slot};
         string path=incoming.FilePath;
@@ -241,21 +302,22 @@ class Trail {
         try {
             if(File.Exists(path))using(var r=new BinaryReader(File.OpenRead(path))) {
                 // Older releases could write two full histories into a single file.
-                if(r.BaseStream.Length>4*1024*1024 || r.BaseStream.Length%13!=0)return false;
-                while(r.BaseStream.Position<r.BaseStream.Length) {
-                    bool pin=r.ReadBoolean();
+                long length=r.BaseStream.Length;
+                if(length>4*1024*1024 || length%13!=0)return false;
+                for(long remaining=length;remaining>0;remaining-=13) {
+                    byte tag=r.ReadByte();
                     V v=new V(r.ReadSingle(),r.ReadSingle(),r.ReadSingle());
-                    if(!World.Valid(v) && v!=V.Zero)continue;
-                    if(pin)incoming.Pins.Add(new Landmark {Point=v,Kind=Kind.Pin,Name="我的标记"});else incoming.Samples.Add(v);
+                    if(tag>1 || (!World.Valid(v) && v!=V.Zero))return false;
+                    if(tag==1)incoming.Pins.Add(new Landmark {Point=v,Kind=Kind.Pin,Name="我的标记"});else incoming.Samples.Add(v);
                 }
             }
         }catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}
-        Adopt(incoming);Recent.Clear();return true;
+        Adopt(incoming);return true;
     }
     void Adopt(Trail incoming) {
         Slot=incoming.Slot;Pins=incoming.Pins;Samples=incoming.Samples;
         if(Samples.Count>MaxSamples)Samples.RemoveRange(0,Samples.Count-MaxSamples);
-        dirty=false;gap=true;
+        dirty=false;gap=true;Available=true;
     }
     public bool Bind(string slot,string legacy=null) {
         if(Slot==slot)return Save();

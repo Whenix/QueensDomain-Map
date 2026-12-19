@@ -21,8 +21,8 @@ class Bench {
     var world=new World(args[0]);timer.Stop();
     Console.WriteLine($"load {timer.ElapsedMilliseconds} ms faces={world.Ground.Count} POIs={world.Marks.Count} heap={GC.GetTotalMemory(true)/1048576}MiB");
     var p=new Pose(495,430,168,125);var t=new Trail(keep:true);var r=new Route(world);
-    var a=new MapArt(world,t,r,true){Loot=true,Live=true,Player=p,Center=p.Point,FloorZ=p.Point.Z-.9f,Scale=316/90f};
-    a.Stack.Update(world,p.Point);
+    using var a=new MapArt(world,t,r,true){Loot=true,Live=true,Player=p,Center=p.Point,FloorZ=p.Point.Z-.9f,Scale=316/90f};
+    a.Stack.Update(p.Point);
     using(var buf=new Bitmap(632,632))using(var final=new Bitmap(316,316))
     using(var g=Graphics.FromImage(buf))using(var outer=Graphics.FromImage(final)) {
        g.ScaleTransform(2,2); outer.InterpolationMode=InterpolationMode.Bilinear;outer.PixelOffsetMode=PixelOffsetMode.Half;
@@ -34,7 +34,16 @@ class Bench {
            float s=i*.036f;
            t.Samples.Add(p.Point+new V((float)(33*Math.Cos(s)),(float)(29*Math.Sin(1.5*s)),0));
        }
-       Time("Mini_curve60k",16,Mini);t.Samples.Clear();
+       Time("Mini_curve60k",16,Mini);
+       var origin=p.Point;float floor=a.FloorZ;
+       Time("Mini_curve60k_walk",60,()=>{a.Center.X+=.5f;p.Point=a.Center;Mini();});
+       a.Center=p.Point=origin;
+       Time("Mini_curve60k_floor",16,()=>{a.FloorZ=a.FloorZ==floor?floor+.25f:floor;Mini();});
+       a.FloorZ=floor;
+       Time("Mini_curve60k_rebuild",16,()=>{
+           a.Center.X=origin.X+(a.Center.X>origin.X?-12:12);p.Point=a.Center;Mini();
+       });
+       a.Center=p.Point=origin;t.Samples.Clear();
     }
     a.Mini=false; a.Scale=5.25f;
     using(var b=new Bitmap(1493,949))using(var g=Graphics.FromImage(b)){

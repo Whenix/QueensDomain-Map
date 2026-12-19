@@ -21,7 +21,7 @@ class Landmark {
     public bool Seen;
     public List<Landmark> Contents;
     public bool IsLoot=>Kind==Kind.Chest || Kind==Kind.Secret || Kind==Kind.Item;
-    public bool Remaining=>!Seen || (Contents!=null && Contents.Any(x=>!x.Seen));
+    public bool Remaining=>Contents!=null && Contents.Count>0?Contents.Any(x=>!x.Seen):!Seen;
     public string Title {
         get {
             if(Contents==null)return string.IsNullOrEmpty(Area)?Name:Area+" · "+Name;
@@ -34,6 +34,8 @@ class Landmark {
 class Face {
     public V[] Corners;
     public V Center;
+    public Surface Material;
+    public Color[] CornerColors;
     public int Border;
     public List<(int index,V through)> Next = new List<(int,V)>(3);
 }
@@ -94,13 +96,15 @@ sealed class GamePak : IDisposable {
             }
         } catch { file.Dispose(); throw; }
     }
-    public byte[] Get(string key) {
+    public int Length(string key)=>entries.TryGetValue(key,out var entry)?entry.length:0;
+    public byte[] Get(string key,int offset=0,int limit=int.MaxValue) {
         if(!entries.TryGetValue(key,out var entry)) throw new InvalidDataException("缺少可读地图数据 "+Path.GetFileName(key));
-        return Read((long)entry.offset+53,entry.length);
+        if(offset<0 || offset>entry.length)throw new InvalidDataException("地图数据偏移无效。");
+        return Read((long)entry.offset+53+offset,Math.Min(limit,entry.length-offset));
     }
 }
 
-sealed class World {
+sealed partial class World {
     public readonly List<Face> Ground = new List<Face>();
     public readonly List<Landmark> Marks = new List<Landmark>();
     public readonly Dictionary<(int,int),List<int>> Blocks = new Dictionary<(int,int),List<int>>();
@@ -116,6 +120,8 @@ sealed class World {
     public World(string file) {
         using(var pak=new GamePak(file)) {
             Mesh(pak.Get(Maps+"Ruins_Level_00.uexp"));
+            ReadSurfaces(pak);
+            TerrainInk.BlendCorners(Ground);
             var names=Translations(pak.Get(Content+"Localization/Game/zh-Hans/Game.locres"));
             var items=pak.Paths.Where(k=>k.StartsWith(Content+"Items/") && k.EndsWith(".uasset"))
                 .ToLookup(k=>Path.GetFileNameWithoutExtension(k)+"_C",StringComparer.OrdinalIgnoreCase);
@@ -211,13 +217,13 @@ sealed class World {
         return result;
     }
     // Each map stores the actual landmark transform on the actor's root component.
-    sealed class Level {
+    sealed partial class Level {
         readonly byte[] header,body;
         public readonly string[] names;
         readonly int imports,exports,count;
         readonly Dictionary<string,int> ids=new Dictionary<string,int>();
-        public Level(GamePak pak,string path) {
-            header=pak.Get(path); body=pak.Get(Path.ChangeExtension(path,"uexp"));
+        public Level(GamePak pak,string path,bool headerOnly=false) {
+            header=pak.Get(path); body=headerOnly?null:pak.Get(Path.ChangeExtension(path,"uexp"));
             if(header.Length<77)throw new InvalidDataException("关卡头部不完整。");
             int p=I(header,45),nameCount=I(header,41);
             if(p<0 || p>header.Length || nameCount<0 || nameCount>(header.Length-p)/8)

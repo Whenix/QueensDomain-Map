@@ -9,6 +9,8 @@
 *.pak
 *.pdb
 *.enabled
+loot.settings
+loot-watch.bin
 test/*.png
 .cache/
 bin/

@@ -33,6 +33,74 @@ local function menuOpen(pc, pawn)
     return current and current:IsValid() and current.IsOpen == true
 end
 
+-- The viewer publishes only the GUIDs of map loot after the two confirmations.
+-- Return a bounded, complete set of flags so loading an older save can restore markers.
+local folder = os.getenv("LOCALAPPDATA")
+local watchPath = folder and (folder .. [[\QueensMap\loot-watch.bin]])
+local watch, session, length, previousCount, lastPayload, lastMatched
+local cooldown, refresh, warned = 0, 0, false
+-- The game's ActiveSaveGetter blueprint calls the save utility with its current world.
+-- The first GameInstance can belong to a secondary render world.
+local function activeSave(pawn)
+    local utils = StaticFindObject("/Script/QueensDomain.Default__FS_SaveGameUtils")
+    if utils and utils:IsValid() then
+        local ok, save = pcall(function() return utils:GetActiveBaseSave(pawn) end)
+        if ok and save and save:IsValid() then return save end
+    end
+    local instance = UEHelpers.GetGameplayStatics():GetGameInstance(pawn)
+    if instance and instance:IsValid() then
+        local save = instance.BaseActiveSave
+        if save and save:IsValid() then return save end
+        local ok, current = pcall(function() return instance:GetActiveBaseSave() end)
+        if ok and current and current:IsValid() then return current end
+    end
+    error("No save for current player world")
+end
+
+local function lootStatus(pawn)
+    local f = io.open(watchPath, "rb")
+    if not f then
+        session, watch, lastPayload = nil, nil, nil
+        return
+    end
+    local tag = f:read(16)
+    if tag ~= session and tag and #tag == 16 then
+        local data = f:read(3056 * 16 + 1)
+        if data and #data % 16 == 0 then
+            session, watch, length = tag, {}, #data // 16
+            for i = 1, length do watch[data:sub(16*i-15,16*i)] = i end
+            previousCount, lastPayload, lastMatched, warned = nil, nil, nil, false
+        end
+    end
+    f:close()
+    if not session or tag ~= session then return end
+    local save = activeSave(pawn)
+    local states = save.SavableActorStates
+    local count = #states
+    if count == previousCount and refresh > 0 then
+        refresh = refresh - 1
+        return lastPayload
+    end
+    local flags, matched = {}, 0
+    for i = 1, length do flags[i] = "\0" end
+    states:ForEach(function(key, value)
+        local id = key:get()
+        local index = watch[string.pack("<I4I4I4I4", id.A & 0xffffffff, id.B & 0xffffffff,
+            id.C & 0xffffffff, id.D & 0xffffffff)]
+        if index and value:get() ~= 0 then
+            flags[index] = "\1"
+            matched = matched + 1
+        end
+    end)
+    if lastMatched ~= matched then
+        print(string.format("[QueensMap] Live loot ready (%d collected).\n", matched))
+        lastMatched = matched
+    end
+    previousCount, refresh = count, 3
+    lastPayload = session .. table.concat(flags)
+    return lastPayload
+end
+
 local function sample()
     if os.time() < retry then return end
     local pc = UEHelpers:GetPlayerController()
@@ -47,8 +115,22 @@ local function sample()
         print("[QueensMap] Menu check: " .. tostring(shown) .. "\n")
         menuError = true
     end
-    local packet = string.pack("<ffffB", p.X, p.Y, p.Z, r.Yaw, valid and shown and 1 or 0)
-    -- One 17-byte sample per connection. Drop the sample if the viewer is busy.
+    local loot
+    if watchPath and cooldown <= 0 then
+        cooldown = 5
+        local ok, result = pcall(lootStatus, pawn)
+        if ok then loot = result
+        elseif not warned then
+            print("[QueensMap] Live loot unavailable: " .. tostring(result) .. "\n")
+            warned = true
+        end
+    else
+        cooldown = cooldown - 1
+    end
+    local flags = (valid and shown and 1 or 0) + (loot and 2 or 0)
+    local packet = string.pack("<ffffB", p.X, p.Y, p.Z, r.Yaw, flags)
+    if loot then packet = packet .. string.pack("<s2", loot) end
+    -- One sample per connection, always smaller than the viewer's pipe buffer.
     local channel = io.open([[\\.\pipe\QueensMap_Position_v2]], "r+b")
     if not channel then
         if not connected then retry = os.time() + 1 end
@@ -88,4 +170,4 @@ else
         return false
     end)
 end
-print("[QueensMap] Ready. M opens the world map.\n")
+print("[QueensMap] 1.2.1 ready. M opens the world map.\n")

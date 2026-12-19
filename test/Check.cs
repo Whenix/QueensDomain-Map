@@ -11,6 +11,20 @@ class Check {
        var sw = System.Diagnostics.Stopwatch.StartNew();
        var m=new World(args[0]);
        Console.WriteLine($"{sw.ElapsedMilliseconds} ms {m.Ground.Count} faces {m.Ground.Sum(x=>x.Next.Count)/2} connections");
+       Console.WriteLine(string.Join(", ",m.Ground.GroupBy(f=>f.Material).Select(g=>$"{g.Key} {g.Count()}")));
+       if(m.Ground.Count(f=>f.Material!=Surface.Unknown)<.7*m.Ground.Count)throw new Exception("Material coverage");
+       bool Has(Vector3 p,Surface type)=>m.Ground.Any(f=>f.Material==type && Vector3.DistanceSquared(f.Center,p)<400);
+       if(!Has(new Vector3(4,-5,1),Surface.Sand) || !Has(new Vector3(24,-49,2),Surface.Tile)
+          || !Has(new Vector3(60,585,-329),Surface.Metal))throw new Exception("Incorrect local ground");
+       foreach(Surface material in Enum.GetValues(typeof(Surface))) {
+           var c=TerrainInk.Fill(material,0);
+           for(int i=1;i<=TerrainInk.Steps;i++){
+               var next=TerrainInk.Fill(material,i);
+               if(i<=12 && next!=c || Math.Abs(next.R-c.R)>9 || Math.Abs(next.G-c.G)>9 || Math.Abs(next.B-c.B)>9)
+                   throw new Exception("Abrupt ground colour change");
+               c=next;
+           }
+       }
        foreach(var g in m.Marks.GroupBy(p=>p.Kind))Console.WriteLine($"{g.Key} {g.Count()}");
        var items=m.Marks.Where(p=>p.Kind==Kind.Item).Concat(m.Marks.Where(p=>p.Contents!=null).SelectMany(p=>p.Contents)).ToList();
        if(items.Any(p=>p.Name.Contains("{") || p.Name.Contains("}")))throw new Exception("Unresolved item label");
@@ -62,50 +76,153 @@ class Check {
        opened.Unlocked.Add(wall.Contents.First().Id);opened.Apply(m);
        if(wall.Remaining)throw new Exception("Collected item should be gone");
        new Progress().Apply(m);
+       string temp=Path.Combine(Path.GetTempPath(),"QueensMapLoot-"+Guid.NewGuid().ToString("N"));
+       string allowlist=Path.Combine(temp,"loot-watch.bin");
+       using(var feed=new LootFeed(m,temp)) {
+           if(!feed.Enable())throw new Exception("Loot feed");
+           var ids=File.ReadAllBytes(allowlist);
+           var packet=new byte[16+ids.Length/16-1];
+           Array.Copy(ids,packet,16);
+           var lookup=new Dictionary<string,int>();
+           for(int i=16;i<ids.Length;i+=16)lookup[BitConverter.ToString(ids,i,16)]=15+i/16;
+           var box=m.Marks.First(x=>x.Kind==Kind.Chest && x.Contents!=null && x.Contents.Count>1);
+           var loose=m.Marks.First(x=>x.Kind==Kind.Item);
+           void Seen(Landmark target) {
+               packet[lookup[target.Id]]=1;
+               feed.Apply((byte[])packet.Clone());
+           }
+           Seen(box);Seen(box.Contents.First());
+           if(!box.Remaining)throw new Exception("Partially looted chest hidden");
+           foreach(var child in box.Contents)Seen(child);
+           Seen(loose);Seen(wall);Seen(wall.Contents.First());
+           if(wall.Remaining || box.Remaining || loose.Remaining)throw new Exception("Collected marker visible");
+           Array.Clear(packet,16,packet.Length-16);
+           packet[0]^=1;
+           if(feed.Apply(packet) || wall.Remaining)throw new Exception("Accepted another session");
+           packet[0]^=1;
+           if(!feed.Apply(packet) || !wall.Remaining || !box.Remaining || !loose.Remaining)throw new Exception("Older save");
+           Console.WriteLine("Loot snapshots OK, IDs="+lookup.Count);
+       }
+       if(File.Exists(allowlist))throw new Exception("Loot session was not cleared");
+       Directory.Delete(temp);
        var fresh=new Pose(495,430,168,125);
        var sample=new MapArt(m,new Trail(),new Route(m),true){Live=true,Loot=true,Player=fresh,Center=fresh.Point,FloorZ=fresh.Point.Z-.9f,Scale=3.51f};
-       sample.Stack.Update(m,fresh.Point);
+       sample.Stack.Update(fresh.Point);
        float baseZ=sample.Stack.Height;
-       for(int i=0;i<45;i++)sample.Stack.Update(m,fresh.Point+new Vector3(0,0,i%2==0?.6f:-.6f));
+       for(int i=0;i<45;i++)sample.Stack.Update(fresh.Point+new Vector3(0,0,i%2==0?1.3f:-1.3f));
        if(sample.Stack.Height!=baseZ)throw new Exception("Floor jitter");
-       Console.WriteLine("Local levels "+string.Join(", ",sample.Stack.Levels)+" area "+m.AreaAt(fresh.Point));
        if(m.AreaAt(fresh.Point)!="尼亚希德岛")throw new Exception("Area mismatch");
        for(int x=-4;x<=5;x++)for(int y=-10;y<=16;y++)
            if(m.AreaAt(new Vector3(x,y,1.3f))!="尼亚希德岛")throw new Exception($"Start area mismatch {x} {y}");
-       if(m.AreaAt(new Vector3(107,555,-331))!="上古界域")throw new Exception("Autumn mismatch");
+       if(m.AreaAt(new Vector3(106.8069f,555.3359f,-331.312f))!="上古界域")throw new Exception("Autumn mismatch");
        using(var pic=new Bitmap(316,316))using(var g=Graphics.FromImage(pic)){
           sample.Draw(g,pic.Size);pic.Save("test/secret.png");
-          if(!sample.Hits.Any(h=>h.mark==wall))throw new Exception("Hidden secret");
+          foreach(bool mini in new[]{true,false}) {
+              sample.Mini=mini;
+              foreach(int step in new[]{-2,0,2}) {
+                  sample.Center=wall.Point+new Vector3(step,0,0);
+                  sample.Player=new Pose(0,0,0,0){Point=sample.Center};
+                  sample.Draw(g,pic.Size);
+                  if(sample.Hits.Single(h=>h.mark==wall).pixel!=sample.Screen(wall.Point))
+                      throw new Exception("Secret moved away from the player");
+              }
+          }
+          sample.Mini=true;
        }
-       for(int i=0;i<4;i++)sample.Stack.Update(m,fresh.Point+new Vector3(0,0,4));
+       for(int i=0;i<28;i++){
+           float before=sample.Stack.Height;
+           sample.Stack.Update(fresh.Point+new Vector3(0,0,4));
+           if(Math.Abs(before-sample.Stack.Height)>.401f)throw new Exception("Floor jumped during climb");
+       }
        if(Math.Abs(sample.Stack.Height-baseZ-4)>.1)throw new Exception("Floor locked");
+       sample.Stack.Update(fresh.Point-new Vector3(0,0,60));
+       if(Math.Abs(sample.Stack.Height-baseZ+60)>.1f)throw new Exception("Slow teleport");
+       var slope=new Floors();
+       sample.Player=new Pose(495,430,168,125);
+       using(var bitmap=new Bitmap(316,316))using(var g=Graphics.FromImage(bitmap)){
+           sample.Loot=false;
+           for(int i=0;i<120;i++){
+               // Walk 24 m up and back down a 6 m rise, with slight head movement.
+               float step=Math.Min(i,120-i)*.4f;
+               var feet=fresh.Point+new Vector3(0,-step,step*.25f+.1f*(float)Math.Sin(i));
+               float prev=slope.Height;
+               slope.Update(feet);
+               if(i>0 && Math.Abs(slope.Height-prev)>.401f)throw new Exception("Slope discontinuity");
+               if(Math.Abs(slope.Height-feet.Z+.9f)>2.25f)throw new Exception("Lost the active floor");
+               sample.Center=sample.Player.Point=feet;sample.FloorZ=slope.Height;
+               sample.Draw(g,bitmap.Size);
+           }
+       }
+       Console.WriteLine("120 slope frames OK");
        Console.WriteLine($"{home.Title} {home.Point}");
        int wrong=m.Ground.Where((f,i)=>!m.Blocks.TryGetValue(((int)Math.Floor(f.Center.X/10),(int)Math.Floor(f.Center.Y/10)),out var block) || !block.Contains(i)).Count();
        Console.WriteLine("bad cells "+wrong);
-       var s=new Progress();
+       var s=new Progress{Anchor=new Pose(-59729,7109,-32777,0)};
        s.Unlocked.Add(home.Id);s.Apply(m);
        if(!home.Seen)throw new Exception("Save point missing");
        var walk=new Trail(keep:true);var r=new Route(m);
-       r.Set(m.Locations["Autumn_Teleporter"].Point);r.Update(home.Point);
+       r.Set(m.Locations["Autumn_Teleporter"].Point);r.Update(s.Anchor.Point);
        Console.WriteLine(r.Status+" "+r.Path.Count);
        if(r.Path.Count<3)throw new Exception("Missing connected route");
-       r.Set(m.Locations["Castle_Start_Save"].Point);r.Update(home.Point);
+       if(!System.Text.RegularExpressions.Regex.IsMatch(r.Status,@"^路线约 \d+ 米$"))throw new Exception("Route label");
+       r.Set(m.Locations["Castle_Start_Save"].Point);r.Update(s.Anchor.Point);
        if(r.Path.Count>0)throw new Exception("Unexpected route across separate floors");
+       var probe=new Vector3(124.35f,221.775f,-301.3959f);
+       var expected=m.Ground.Select(f=>f.Center).Where(c=>Math.Abs(c.Z-probe.Z)<=12)
+           .OrderBy(c=>Math.Pow(c.X-probe.X,2)+Math.Pow(c.Y-probe.Y,2)+Math.Abs(c.Z-probe.Z)*.25).First();
+       if(r.Snap(probe,12)!=expected)throw new Exception("Snap skipped a closer tile");
+       var wide=m.Ground.First(f=>Vector3.DistanceSquared(f.Center,f.Corners[0])>16 &&
+           r.Nearest(f.Center)==r.Nearest(Vector3.Lerp(f.Center,f.Corners[0],.5f)));
+       r.Set(wide.Center);r.Update(Vector3.Lerp(wide.Center,wide.Corners[0],.5f));
+       if(r.Path.Count!=2 || r.Status=="路线约 0 米")throw new Exception("Same face route");
+       r.Update(wide.Center);
+       if(r.Status!="路线约 0 米" || r.Path[0]!=wide.Center)throw new Exception("Stale distance after move");
        r.Set(null);
-       walk.Add(fresh.Point);walk.Add(home.Point);
+       walk.Add(fresh.Point);walk.Add(s.Anchor.Point);
        if(walk.Samples.Count!=3 || walk.Samples[1]!=Vector3.Zero) throw new Exception("Teleport joined");
        using(var image=new Bitmap(240,240))
        using(var g=Graphics.FromImage(image)) {
            var center=new Vector3(1500,1500,50);
            var line=new Trail(keep:true);
            var art=new MapArt(m,line,new Route(m),false){Live=true,Player=fresh,Center=center,FloorZ=50,Scale=10,ThisFloorOnly=true};
-           for(int i=-80;i<=0;i++)line.Samples.Add(center+new Vector3(i*.1f,-7,0));
-           line.Samples.AddRange(new[]{center,Vector3.Zero,center+new Vector3(8,0,0),
+           line.Samples.AddRange(new[]{center+new Vector3(-8,-7,0),center+new Vector3(-4,-7,0),
+              center+new Vector3(0,-7,0),center,Vector3.Zero,center+new Vector3(8,0,0),
               center+new Vector3(8,6,0),center+new Vector3(8,6,8),center+new Vector3(-8,6,8)});
            art.Draw(g,image.Size);
            bool TrackAt(int x,int y)=>image.GetPixel(x,y).G>180;
            if(!TrackAt(80,50) || !TrackAt(120,85) || !TrackAt(200,150) ||
               TrackAt(80,85) || TrackAt(160,120) || TrackAt(120,180))throw new Exception("Trail bend, break or height");
+           line.Samples.Clear();art.Scale=50;
+           line.Samples.AddRange(new[]{center-4*Vector3.UnitX,center+4*Vector3.UnitX});
+           art.Draw(g,image.Size);
+           if(!TrackAt(120,120))throw new Exception("Dropped trail with both endpoints off screen");
+           art.Route.Path.AddRange(line.Samples);line.Samples.Clear();
+           art.Draw(g,image.Size);
+           if(image.GetPixel(120,120).R<200)throw new Exception("Dropped route crossing viewport");
+       }
+       using(var image=new Bitmap(632,632))
+       using(var g=Graphics.FromImage(image))
+       using(var art=new MapArt(m,new Trail(keep:true),new Route(m),true)) {
+           var center=new Vector3(1500,1500,50);
+           art.Player=fresh;art.Center=center;art.Scale=10;art.FloorZ=50;art.ThisFloorOnly=true;
+           var points=art.Trail.Samples;
+           for(int i=0;i<2050;i++)points.Add(Vector3.Zero);
+           points.Add(center-6*Vector3.UnitX);points.Add(center);
+           g.ScaleTransform(2,2);
+           void Paint()=>art.Draw(g,new Size(316,316));
+           bool TrackAt(int x,int y)=>image.GetPixel(316+x*20,316+y*20).G>180;
+           Paint();
+           if(!TrackAt(-3,0) || TrackAt(3,0))throw new Exception("Initial trail cache");
+           points.Add(center+6*Vector3.UnitX);art.Center+=Vector3.UnitY;Paint();
+           if(!TrackAt(-3,-1) || !TrackAt(3,-1) || TrackAt(-3,0))throw new Exception("Cached trail lost tail or failed to scroll");
+           points[points.Count-3]=center-6*Vector3.UnitY;Paint();
+           if(TrackAt(-3,-1) || !TrackAt(0,-4))throw new Exception("Replaced trail left stale pixels");
+           art.FloorZ+=6;Paint();
+           if(TrackAt(0,-4) || TrackAt(3,-1))throw new Exception("Old floor leaked");
+           art.FloorZ=50;Paint();
+           if(!TrackAt(0,-4) || !TrackAt(3,-1))throw new Exception("Returning to floor lost trail");
+           points.Clear();Paint();
+           if(TrackAt(3,-1))throw new Exception("Cleared trail leaked");
        }
        foreach(bool mini in new[]{true,false}) {
          var p=fresh;

@@ -12,11 +12,11 @@ sealed class LootPrompt : Form {
         AutoScaleMode=AutoScaleMode.None;
         FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;
         StartPosition=FormStartPosition.CenterParent;
-        ClientSize=new Size(408,216);BackColor=Color.FromArgb(20,39,44);ForeColor=White;
+        ClientSize=new Size(408,216);BackColor=Color.FromArgb(27,39,39);ForeColor=White;
         Font=new Font("Microsoft YaHei UI",15,FontStyle.Regular,GraphicsUnit.Pixel);
         Text="开启 NPC 和物品提示";
         Paint+=(o,e)=>{
-            using(var pen=new Pen(Color.FromArgb(97,135,132)))e.Graphics.DrawRectangle(pen,0,0,Width-1,Height-1);
+            using(var pen=new Pen(Color.FromArgb(139,125,93)))e.Graphics.DrawRectangle(pen,0,0,Width-1,Height-1);
         };
         var title=new Label{Text=Text,AutoSize=true,Location=new Point(22,19),ForeColor=Gold,Font=new Font(Font,FontStyle.Bold)};
         var message=new Label{Location=new Point(26,64),Size=new Size(356,69),
@@ -39,7 +39,7 @@ sealed class LootPrompt : Form {
                 FlatStyle=FlatStyle.Flat,BackColor=bg,ForeColor=fg,Cursor=Cursors.Hand};
             b.FlatAppearance.BorderSize=0;Controls.Add(b);return b;
         }
-        var cancel=AddButton("取消",26,Color.FromArgb(36,64,69),White);
+        var cancel=AddButton("取消",26,Color.FromArgb(39,55,54),White);
         cancel.DialogResult=DialogResult.Cancel;CancelButton=cancel;ActiveControl=cancel;
         var next=AddButton("继续",210,Gold,Ink);
         bool second=false;

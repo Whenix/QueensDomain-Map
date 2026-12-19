@@ -7,18 +7,11 @@ using System.Linq;
 using System.Numerics;
 namespace QueensMap {
 using V=Vector3;
-sealed class MapArt {
-    public static readonly Color Sea=Color.FromArgb(13,27,32), Ink=Color.FromArgb(7,18,24),
-        White=Color.FromArgb(236,243,233), Muted=Color.FromArgb(164,192,191),
-        Gold=Color.FromArgb(255,208,109), Green=Color.FromArgb(107,247,204),
-        Purple=Color.FromArgb(200,168,255), Coral=Color.FromArgb(255,144,113);
-    static readonly Brush[] Floor={new SolidBrush(Color.FromArgb(26,46,59)),new SolidBrush(Color.FromArgb(48,63,61)),
-        new SolidBrush(Color.FromArgb(53,93,120)),new SolidBrush(Color.FromArgb(126,126,91)),
-        new SolidBrush(Color.FromArgb(82,139,143)),new SolidBrush(Color.FromArgb(122,171,160)),
-        new SolidBrush(Color.FromArgb(107,166,164))};
-    static readonly Pen Edge=new Pen(Color.FromArgb(174,211,191),1.05f);
-    static readonly Pen Lip=new Pen(Color.FromArgb(94,124,125),1);
-    static readonly Pen Grid=new Pen(Color.FromArgb(25,49,55),1);
+sealed class MapArt : IDisposable {
+    public static readonly Color Sea=Color.FromArgb(18,28,29), Ink=Color.FromArgb(10,17,18),
+        White=Color.FromArgb(240,235,215), Muted=Color.FromArgb(168,183,171),
+        Gold=Color.FromArgb(239,199,126), Green=Color.FromArgb(110,226,187),
+        Purple=Color.FromArgb(206,177,242), Coral=Color.FromArgb(255,144,113);
     static readonly Font Caption=new Font("Microsoft YaHei UI",13,FontStyle.Regular,GraphicsUnit.Pixel);
     static readonly Font Bold=new Font("Microsoft YaHei UI",14,FontStyle.Bold,GraphicsUnit.Pixel);
     public static readonly Font Tiny=new Font("Microsoft YaHei UI",11,FontStyle.Bold,GraphicsUnit.Pixel);
@@ -39,8 +32,15 @@ sealed class MapArt {
     readonly List<RectangleF> labels=new List<RectangleF>();
     readonly List<PointF> stroke=new List<PointF>(256);
     readonly List<PointF> simplified=new List<PointF>(256);
-    readonly List<int>[] layers=Enumerable.Range(0,Floor.Length).Select(i=>new List<int>()).ToArray();
+    readonly List<int>[] layers=Enumerable.Range(0,TerrainInk.Steps+1).Select(i=>new List<int>()).ToArray();
     readonly PointF[][] shapes=Enumerable.Range(0,7).Select(n=>new PointF[n]).ToArray();
+    readonly TerrainInk terrain=new TerrainInk();
+    Bitmap backdrop,trailLayer;
+    readonly List<V> cachedTrail=new List<V>();
+    V anchor;
+    float lastFloor,lastScale;
+    bool lastMode;
+    public void Dispose(){backdrop?.Dispose();trailLayer?.Dispose();backdrop=trailLayer=null;cachedTrail.Clear();}
     public MapArt(World w,Trail trail,Route route,bool mini) {World=w;Trail=trail;Route=route;Mini=mini;}
     public PointF Screen(V p)=>new PointF(Size.Width*.5f+(p.X-Center.X)*Scale, Size.Height*.5f+(p.Y-Center.Y)*Scale);
     public V Position(Point p)=>new V((p.X-Size.Width*.5f)/Scale+Center.X,(p.Y-Size.Height*.5f)/Scale+Center.Y,FloorZ);
@@ -54,28 +54,85 @@ sealed class MapArt {
         if(box){using(var bg=new SolidBrush(Color.FromArgb(230,Ink)))g.FillRectangle(bg,a-4,b-2,sz.Width+8,sz.Height+4);}
         using(var pen=new SolidBrush(c))g.DrawString(label,font,pen,a,b);
     }
+    bool TrailMatches(bool floorChanged) {
+        int added=Trail.Samples.Count-cachedTrail.Count;
+        if(cachedTrail.Count==0 || added<0 || added>=256)return false;
+        int Layer(float dz,bool only)=>dz<=2.5f?0:!only && dz<=12?1:2;
+        for(int i=0;i<cachedTrail.Count;i++) {
+            var p=cachedTrail[i];
+            if(p!=Trail.Samples[i])return false;
+            if(floorChanged && Layer(Math.Abs(p.Z-lastFloor),lastMode)!=Layer(Math.Abs(p.Z-FloorZ),ThisFloorOnly))return false;
+        }
+        return true;
+    }
+    // Reuse long trails across small changes of grade until a segment changes visibility.
+    int MiniGround(Graphics g,bool cacheTrail) {
+        const int margin=32;
+        var padded=new Size(Size.Width+2*margin,Size.Height+2*margin);
+        var origin=Screen(anchor);
+        int dx=(int)Math.Round(2*origin.X-Size.Width),dy=(int)Math.Round(2*origin.Y-Size.Height);
+        Bitmap NewLayer()=>new Bitmap(padded.Width*2,padded.Height*2,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        bool resized=backdrop==null || backdrop.Width!=padded.Width*2 || backdrop.Height!=padded.Height*2;
+        if(resized){backdrop?.Dispose();backdrop=NewLayer();}
+        if(trailLayer!=null && (!cacheTrail || resized)) {
+            trailLayer.Dispose();trailLayer=null;cachedTrail.Clear();
+        }
+        bool moved=resized || lastScale!=Scale || Math.Abs(dx)>margin*2 || Math.Abs(dy)>margin*2;
+        bool floorChanged=lastFloor!=FloorZ || lastMode!=ThisFloorOnly;
+        bool redrawTrail=cacheTrail && (moved || trailLayer==null || !TrailMatches(floorChanged));
+        if(moved || floorChanged || redrawTrail) {
+            if(moved){anchor=Center;dx=dy=0;}
+            var size=Size;var center=Center;
+            Size=padded;Center=anchor;
+            try {
+                if(moved || floorChanged)using(var bg=Graphics.FromImage(backdrop)) {
+                    bg.ScaleTransform(2,2);Ground(bg);
+                }
+                if(redrawTrail) {
+                    if(trailLayer==null)trailLayer=NewLayer();
+                    cachedTrail.Clear();cachedTrail.AddRange(Trail.Samples);
+                    using(var ink=Graphics.FromImage(trailLayer)) {
+                        ink.Clear(Color.Transparent);ink.ScaleTransform(2,2);
+                        Lines(ink,cachedTrail,false);
+                    }
+                }
+            } finally {Size=size;Center=center;}
+            lastScale=Scale;lastFloor=FloorZ;lastMode=ThisFloorOnly;
+        }
+        var state=g.Save();g.ResetTransform();
+        g.DrawImageUnscaled(backdrop,dx-2*margin,dy-2*margin);
+        if(cacheTrail)g.DrawImageUnscaled(trailLayer,dx-2*margin,dy-2*margin);
+        g.Restore(state);
+        return cacheTrail?cachedTrail.Count-1:0;
+    }
     void Ground(Graphics g) {
         g.Clear(Sea);
         g.SmoothingMode=SmoothingMode.None;
-        float r=Scale*(Scale<1?100:Scale<3?50:Scale<7?20:10);
-        var zero=Screen(V.Zero);
-        for(float x=zero.X%r;x<Size.Width;x+=r)g.DrawLine(Grid,x,0,x,Size.Height);
-        for(float y=zero.Y%r;y<Size.Height;y+=r)g.DrawLine(Grid,0,y,Size.Width,y);
         foreach(var layer in layers)layer.Clear();
         foreach(int i in World.Near(Center.X,Center.Y,Size.Width*.5f/Scale,Size.Height*.5f/Scale)) {
-            var f=World.Ground[i];float dz=f.Center.Z-FloorZ, h=Math.Abs(dz);
-            if(h>Band)continue;
-            int layer=h<1.3f?6:h<=2.5f?(dz<0?4:5):h<=6?(dz<0?2:3):(dz<0?0:1);
-            layers[layer].Add(i);
+            float height=Math.Abs(World.Ground[i].Center.Z-FloorZ);
+            if(height>Band)continue;
+            layers[(int)(height*4+.5f)].Add(i);
         }
-        for(int k=0;k<layers.Length;k++) {
+        using(var transform=g.Transform) {
+            float scale=transform.Elements[0];
+            for(int k=layers.Length-1;k>=0;k--)
+                foreach(int i in layers[k])terrain.Add(this,World.Ground[i],k,scale);
+        }
+        bool filled=terrain.Paint(g);
+        if(Scale<=1.4f && filled)return;
+        g.SmoothingMode=Mini?SmoothingMode.None:SmoothingMode.AntiAlias;
+        for(int k=layers.Length-1;k>=0;k--) {
             foreach(int i in layers[k]) {
-                var f=World.Ground[i];var pts=shapes[f.Corners.Length];
-                for(int p=0;p<pts.Length;p++)pts[p]=Screen(f.Corners[p]);
-                g.FillPolygon(Floor[k],pts);
-                if(Scale<=1.4f || k<2)continue;
-                for(int p=0;p<pts.Length;p++)
-                    if((f.Border&(1<<p))!=0)g.DrawLine(k<4?Lip:Edge,pts[p],pts[(p+1)%pts.Length]);
+                var f=World.Ground[i];
+                if(!filled) {
+                    var pts=shapes[f.Corners.Length];
+                    for(int p=0;p<pts.Length;p++)pts[p]=Screen(f.Corners[p]);
+                    using(var brush=new SolidBrush(TerrainInk.Fill(f.Material,k)))g.FillPolygon(brush,pts);
+                }
+                if(Scale<=1.4f || f.Border==0 || k>=24)continue;
+                for(int p=0;p<f.Corners.Length;p++)
+                    if((f.Border&(1<<p))!=0)g.DrawLine(TerrainInk.Edge(k),Screen(f.Corners[p]),Screen(f.Corners[(p+1)%f.Corners.Length]));
             }
         }
     }
@@ -94,8 +151,8 @@ sealed class MapArt {
         if(split<0)simplified.Add(b);
         else {Simplify(first,split);Simplify(split,last);}
     }
-    void Lines(Graphics g,List<V> points,bool route) {
-        if(points.Count<2)return;
+    void Lines(Graphics g,List<V> points,bool route,int start=0) {
+        if(points.Count-start<2)return;
         using(var outline=new Pen(Color.FromArgb(179,Ink),route?5:4))
         using(var line=new Pen(route?Gold:Green,route?2.7f:2.1f))
         using(var ghost=new Pen(route?Gold:Color.FromArgb(140,Green),1.5f){DashStyle=DashStyle.Dot}) {
@@ -115,11 +172,14 @@ sealed class MapArt {
                 stroke.Clear();
             }
             stroke.Clear();
-            V last=points[0];var prev=Screen(last);
-            for(int i=1;i<points.Count;i++) {
+            V last=points[start];var prev=Screen(last);
+            for(int i=start+1;i<points.Count;i++) {
                 V p=points[i];var at=Screen(p);
                 float dz=Math.Max(Math.Abs(p.Z-FloorZ),Math.Abs(last.Z-FloorZ));
-                if(p==V.Zero || last==V.Zero || dz>Band || (!Inside(at,16) && !Inside(prev,16)))Flush();
+                // Both endpoints can lie outside the viewport while the segment crosses it.
+                if(p==V.Zero || last==V.Zero || dz>Band ||
+                   (at.X< -16 && prev.X< -16) || (at.X>Size.Width+16 && prev.X>Size.Width+16) ||
+                   (at.Y< -16 && prev.Y< -16) || (at.Y>Size.Height+16 && prev.Y>Size.Height+16))Flush();
                 else {
                     if(faded!=(dz>2.5f) || stroke.Count>=256)Flush();
                     faded=dz>2.5f;
@@ -186,10 +246,10 @@ sealed class MapArt {
         Hits.Clear();labels.Clear();
         var player=Screen(Player.Point);
         labels.Add(new RectangleF(player.X-17,player.Y-17,34,34));
-        if(!Mini)labels.Add(new RectangleF(Size.Width-140,0,140,157));
+        if(!Mini)labels.Add(new RectangleF(Size.Width-140,0,140,49));
         Landmark nearby=null;
         float nearest=12;
-        foreach(var m in World.Marks.Concat(Trail.Pins)) {
+        foreach(var m in Trail.Available?World.Marks.Concat(Trail.Pins):World.Marks) {
             if(m.Kind==Kind.Npc && (Items&ItemGroup.Npc)==0)continue;
             if(m.IsLoot && (Scale<1.6f || !m.Remaining || (m.Kind==Kind.Item?(m.Group&Items)==0:!Loot)))continue;
             float dz=m.Point.Z-FloorZ;
@@ -198,13 +258,6 @@ sealed class MapArt {
             if(m.IsLoot) {
                 float dist=V.Distance(m.Point,Player.Point);
                 if(dist<nearest && Math.Abs(dz)<3.5f && m.Kind!=Kind.Item){nearest=dist;nearby=m;}
-                float x=p.X-player.X,y=p.Y-player.Y;
-                float len=(float)Math.Sqrt(x*x+y*y);
-                if(len<25 && m.Kind!=Kind.Item) {
-                    var shifted=len<.1f?new PointF(p.X+26,p.Y):new PointF(player.X+x*26/len,player.Y+y*26/len);
-                    using(var line=new Pen(Gold,1.6f))g.DrawLine(line,p,shifted);
-                    p=shifted;
-                }
             }
             Hits.Add((p,m));
             if(!Mini)labels.Add(new RectangleF(p.X-10,p.Y-10,20,20));
@@ -228,7 +281,7 @@ sealed class MapArt {
                     var color=m.Kind==Kind.Item?ItemIcons.ColorOf(VisibleGroup(m)):Hue(m.Kind);
                     Text(g,t,p.X,p.Y+offset,color,Bold,true);labels.Add(rect);break;
                 }
-            } else if(arrow!="") Text(g,arrow,p.X,p.Y-15,White,Tiny,true);
+            } else if(arrow!="" && m.Kind!=Kind.Item && m.Kind!=Kind.Npc) Text(g,arrow,p.X,p.Y-15,White,Tiny,true);
         }
         for(int i=Hits.Count-1;i>=0;i--) {
             var h=Hits[i];
@@ -245,7 +298,7 @@ sealed class MapArt {
                 }
                 continue;
             }
-            float radius=h.mark.Kind==Kind.Lift && Scale<1.5f?5:Mini?7:8;
+            float radius=h.mark.Kind==Kind.Npc?(Mini?5:Scale<12?6:8):h.mark.Kind==Kind.Lift && Scale<1.5f?5:Mini?7:8;
             Symbol(g,h.mark.Kind,h.mark.Seen,h.pixel.X,h.pixel.Y,radius);
         }
         if(Mini && nearby!=null) {
@@ -257,20 +310,70 @@ sealed class MapArt {
     void Arrow(Graphics g) {
         var pos=Screen(Player.Point);if(!Inside(pos,25))return;
         var state=g.Save();
-        g.TranslateTransform(pos.X,pos.Y); g.RotateTransform(Player.Yaw);
+        g.TranslateTransform(pos.X,pos.Y);g.RotateTransform(Player.Yaw);
+        var arrow=new[]{new PointF(0,-15),new PointF(10,11),new PointF(0,6),new PointF(-10,11)};
         using(var pen=new Pen(Ink,4){LineJoin=LineJoin.Round})
-        using(var fill=new SolidBrush(Live?Gold:White)){
-            var a=new[]{new PointF(0,-14),new PointF(9,10),new PointF(0,6),new PointF(-9,10)};
-            g.DrawPolygon(pen,a);g.FillPolygon(fill,a);
+        using(var light=new SolidBrush(Live?Color.FromArgb(255,224,146):White))
+        using(var shade=new SolidBrush(Live?Color.FromArgb(223,150,58):Muted)) {
+            g.DrawPolygon(pen,arrow);g.FillPolygon(light,arrow);
+            g.FillPolygon(shade,new[]{arrow[0],arrow[1],arrow[2]});
         }
         g.Restore(state);
     }
+    static readonly Font North=new Font("Georgia",14,FontStyle.Bold,GraphicsUnit.Pixel);
+    void Dial(Graphics g) {
+        float c=Size.Width*.5f;
+        var bronze=Color.FromArgb(159,128,78);
+        using(var dark=new Pen(Ink,7))
+        using(var rim=new Pen(bronze,1.6f))
+        using(var trim=new Pen(Color.FromArgb(192,Gold),1))
+        using(var brass=new SolidBrush(Gold))
+        using(var black=new SolidBrush(Color.FromArgb(239,Ink))) {
+            void Ring(Pen pen,float inset)=>g.DrawEllipse(pen,inset,inset,2*(c-inset),2*(c-inset));
+            Ring(dark,4);Ring(rim,2.5f);Ring(trim,6);
+            var state=g.Save();
+            g.TranslateTransform(c,c);
+            for(int i=0;i<32;i++) {
+                if(i%8==0) {
+                    var facet=new[]{new PointF(0,3-c),new PointF(4,8-c),new PointF(0,15-c),new PointF(-4,8-c)};
+                    using(var outline=new Pen(Ink,3))g.DrawPolygon(outline,facet);
+                    g.FillPolygon(brass,facet);
+                } else {
+                    float end=(i%4==0?13:i%2==0?10:8)-c;
+                    g.DrawLine(rim,0,6-c,0,end);
+                }
+                g.RotateTransform(360f/32);
+            }
+            g.Restore(state);
+            if(Route.Goal.HasValue)Text(g,$"目标 {V.Distance(Route.Goal.Value,Player.Point):F0} m",c,29,White,Bold,true);
+            else {
+                g.FillEllipse(black,c-11,12,22,22);
+                Text(g,"N",c,23,Gold,North);
+            }
+
+            string area=World.AreaAt(Player.Point);
+            string bottom=$"{area}  ·  {c/Scale:F0} m";
+            if(g.MeasureString(bottom,Bold).Width>c*1.04f)bottom=area;
+            float y=Size.Height-32, w=g.MeasureString(bottom,Bold).Width*.5f+6;
+            var plate=new[]{new PointF(c-w-9,y),new PointF(c-w,y-12),new PointF(c+w,y-12),
+                new PointF(c+w+9,y),new PointF(c+w,y+12),new PointF(c-w,y+12)};
+            g.FillPolygon(black,plate);
+            for(int i=0;i<6;i+=3)g.DrawLines(trim,new[]{plate[(i+5)%6],plate[i],plate[i+1]});
+            Text(g,bottom,c,y,White,Bold);
+        }
+    }
     public void Draw(Graphics g,Size size) {
-        Size=size;Ground(g);
+        Size=size;int start=0;
+        bool persistent=Trail.Available && Trail.Keep;
+        bool dense=Mini && persistent && Trail.Samples.Count>2048;
+        using(var transform=g.Transform) {
+            if(Mini && transform.Elements[0]==2)start=MiniGround(g,dense);
+            else Ground(g);
+        }
         g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
-        if(Trail.Keep) {
-            if(Mini && Trail.Samples.Count>2048)g.SmoothingMode=SmoothingMode.None;
-            Lines(g,Trail.Samples,false);
+        if(persistent) {
+            if(dense)g.SmoothingMode=SmoothingMode.None;
+            Lines(g,Trail.Samples,false,start);
             g.SmoothingMode=SmoothingMode.AntiAlias;
         }else RecentTrail(g,Environment.TickCount);
         Lines(g,Route.Path,true);Marks(g);
@@ -285,21 +388,8 @@ sealed class MapArt {
             }
         }
         Arrow(g);
-        if(Mini) {
-            float c=size.Width/2f;
-            using(var pen=new Pen(Color.FromArgb(205,Gold),1.6f)) {
-                g.DrawEllipse(pen,3,3,size.Width-6,size.Width-6);
-                for(int i=0;i<24;i++) {
-                    float x=(float)Math.Sin(i*Math.PI/12),y=(float)Math.Cos(i*Math.PI/12);
-                    float r=c-(i%6==0?16:i%3==0?12:8);
-                    g.DrawLine(pen,c+x*(c-4),c+y*(c-4),c+x*r,c+y*r);
-                }
-            }
-            if(Route.Goal.HasValue)Text(g,$"目标 {V.Distance(Route.Goal.Value,Player.Point):F0} m",c,25,White,Bold,true);
-            string area=World.AreaAt(Player.Point);
-            string bottom=$"{area}  ·  {c/Scale:F0} m";
-            Text(g,g.MeasureString(bottom,Bold).Width<c*1.06f?bottom:area,c,size.Height-28,Gold,Bold,true);
-        } else {
+        if(Mini)Dial(g);
+        else {
             float span=Scale>9?10:Scale>4?20:Scale>1.8?50:Scale>.7f?100:200;
             float x=28,y=size.Height-23;
             using(var pen=new Pen(White,2)) {
@@ -308,7 +398,6 @@ sealed class MapArt {
             Text(g,span+" m",x+span*Scale*.5f,y-18,White,Caption,true);
             Text(g,$"图层  {FloorZ:F0} m",size.Width-78,30,White,Bold,true);
         }
-        Stack.Draw(g,size,Mini,FloorZ);
     }
 }
 }

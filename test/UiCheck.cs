@@ -18,7 +18,7 @@ class UiCheck {
         var t=new Trail();
         var xmap=typeof(Explorer).GetField("large",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(m) as MapArt;
         xmap.Trail.Samples.AddRange(t.Samples); xmap.Player=p;xmap.Live=true;xmap.Center=p.Point;xmap.FloorZ=p.Point.Z-.9f;
-        xmap.Stack.Update(w,p.Point);
+        xmap.Stack.Update(p.Point);
         object Field(string key)=>typeof(Explorer).GetField(key,BindingFlags.NonPublic|BindingFlags.Instance).GetValue(m);
         void Call(string method,params object[] values)=>typeof(Explorer).GetMethod(method,BindingFlags.NonPublic|BindingFlags.Instance).Invoke(m,values);
         var area=new Form{FormBorderStyle=FormBorderStyle.None,Size=new Size(1500,920),Opacity=0};
@@ -26,6 +26,10 @@ class UiCheck {
         m.Opacity=0;Call("Expand");Application.DoEvents();
         if(!m.Visible || m.FormBorderStyle!=FormBorderStyle.None || m.ShowInTaskbar)throw new Exception("Map is not in game bounds");
         var canvas=(Canvas)Field("map");
+        ((Label)Field("source")).Text="●   定位预览     1 m";
+        ((Label)Field("place")).Text=w.AreaAt(p.Point)+"   ·   近 骑士营地";
+        Call("Stats");Call("Message");
+        if(((Label)Field("status")).Text!="")throw new Exception("Unexpected idle map text");
         void Mouse(string method,int x,int y,int delta=0)=>typeof(Canvas).GetMethod(method,BindingFlags.NonPublic|BindingFlags.Instance).Invoke(canvas,new object[]{new MouseEventArgs(MouseButtons.Left,1,x,y,delta)});
         Vtest();
         void Vtest(){
@@ -89,13 +93,12 @@ class UiCheck {
                 if(failure!=null)throw failure;
             }
             Off();
-            ((Label)Field("source")).Text="●  定位预览";
-            ((Label)Field("place")).Text=w.AreaAt(p.Point);
-            Call("Message");
             using(var preview=new Bitmap(m.Width,m.Height)) {
                 m.DrawToBitmap(preview,m.ClientRectangle);preview.Save("test/default.png");
             }
-            Prompt(0);Off();Prompt(1);Off();Prompt(2);
+            Prompt(0);Off();Prompt(1);Off();
+            if(new LootPreferences(fixture).Confirmed)throw new Exception("Cancel stored acceptance");
+            Prompt(2);
             if(!filters.Visible || chips.Count!=7 || !chests.Checked || !xmap.Loot || !small.Loot)throw new Exception("Loot did not unlock");
             void Choose(string name)=>chips.Single(b=>b.AccessibleName==name).PerformClick();
             Choose("饰品");Choose("关键道具");
@@ -104,13 +107,15 @@ class UiCheck {
             if(xmap.Items!=(ItemGroup.Key|ItemGroup.Accessory|ItemGroup.Npc) || small.Items!=xmap.Items)throw new Exception("NPC toggle changed item selection");
             Choose("饰品");Choose("关键道具");chests.Checked=false;
             if(xmap.Loot || small.Loot || small.Items!=ItemGroup.Npc)throw new Exception("Independent filters failed");
-            toggle.PerformClick();Off();Prompt(2);
-            if(xmap.Items!=ItemGroup.None || small.Items!=ItemGroup.None)throw new Exception("Items restored after closing");
-            Choose("NPC");Choose("关键道具");Choose("武器");Choose("消耗品");
+            toggle.PerformClick();Off();
+            var saved=new LootPreferences(fixture);
+            if(!saved.Confirmed || saved.Enabled || saved.Items!=ItemGroup.Npc || saved.Chests)throw new Exception("Saved filters lost");
+            toggle.PerformClick();
+            if(xmap.Items!=ItemGroup.Npc || small.Items!=ItemGroup.Npc || xmap.Loot || small.Loot)
+                throw new Exception("Reopening did not restore filters");
+            chests.Checked=true;Choose("关键道具");Choose("武器");Choose("消耗品");
             xmap.Scale=9;
         }
-        var source=(Label)Field("source");source.Text="●  定位预览";
-        var pos=(Label)Field("place");pos.Text=w.AreaAt(p.Point);
         Call("Message");
         var credit=m.Controls.Find("Credit",true).Single();
         var status=(Label)Field("status");
@@ -126,23 +131,46 @@ class UiCheck {
             m.DrawToBitmap(b,new Rectangle(0,0,b.Width,b.Height));b.Save("test/full.png");
         }
         var a1=new MapArt(w,t,r,true){Live=true,Player=p,Center=p.Point,FloorZ=p.Point.Z-.9f,Scale=4};
-        a1.Stack.Update(w,p.Point);
-        using(var b=new Bitmap(360,360))
-        using(var g=Graphics.FromImage(b)) {
-           a1.Draw(g,b.Size);
-           using(var bmp=new Bitmap(360,360))
-           using(var gfx=Graphics.FromImage(bmp))
+        a1.Stack.Update(p.Point);
+        void Circle(string name,int width,Pose pose){
+           a1.Player=pose;a1.Center=pose.Point;a1.FloorZ=pose.Point.Z-.9f;a1.Scale=width/90f;
+           using(var b=new Bitmap(width*2,width*2))
+           using(var g=Graphics.FromImage(b))
+           using(var view=new Bitmap(width,width))
+           using(var gfx=Graphics.FromImage(view))
            using(var circle=new System.Drawing.Drawing2D.GraphicsPath()){
-             circle.AddEllipse(0,0,359,359);gfx.SetClip(circle);gfx.DrawImageUnscaled(b,0,0);bmp.Save("test/round.png");
+             g.ScaleTransform(2,2);
+             a1.Draw(g,view.Size);
+             circle.AddEllipse(1,1,width-2,width-2);gfx.SetClip(circle);
+             gfx.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+             gfx.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.Half;
+             gfx.DrawImage(b,new Rectangle(0,0,width,width));view.Save("test/"+name+".png");
            }
         }
+        Circle("round",316,p);
+        Circle("camp",316,new Pose(4800,2450,360,223));
+        Circle("lab",316,new Pose(-58700,6230,-32770,25));
+        Circle("compact",207,p);
         Call("Fold",false); if(m.Visible)throw new Exception("Fold failed");
         var ov=new Overlay(a1){Opacity=0};
         ov.UpdateView(area.Handle,true,true);
         Console.WriteLine("visible="+ov.Visible+" bounds "+ov.Bounds);
         Console.WriteLine("flags "+GetWindowLong(ov.Handle,-20).ToString("X"));
         if(!ov.Visible || (GetWindowLong(ov.Handle,-20)&0x08000020)!=0x08000020)throw new Exception("Mouse pickup");
-        ov.UpdateView(area.Handle,false,true);Console.WriteLine("hidden="+!ov.Visible);ov.Close();m.Dispose();area.Dispose();
+        ov.UpdateView(area.Handle,false,true);Console.WriteLine("hidden="+!ov.Visible);ov.Close();m.Close();area.Dispose();
+        if(File.Exists(Path.Combine(fixture,"loot-watch.bin")))throw new Exception("Loot watch still active");
+        using(var fresh=new Explorer(w,new Trail(fixture))) {
+            var art=(MapArt)typeof(Explorer).GetField("mini",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(fresh);
+            if(!art.Loot || art.Items!=xmap.Items)throw new Exception("Restart did not restore loot preferences");
+            fresh.Opacity=0;fresh.Show();
+            ((Button)fresh.Controls.Find("ToggleLoot",true).Single()).PerformClick();
+            if(art.Loot || art.Items!=ItemGroup.None)throw new Exception("Filters did not turn off");
+            fresh.Close();
+        }
+        if(new LootPreferences(fixture).Enabled)throw new Exception("Disabled choice forgotten");
+        File.Delete(Path.Combine(fixture,"loot.settings"));
+        Directory.Delete(fixture);
+        Console.WriteLine("Consent, restart and filter retention OK");
      } catch(Exception e) { Console.WriteLine(e.Message+" "+e.StackTrace);Environment.ExitCode=1; }
    }
    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h,int index);
