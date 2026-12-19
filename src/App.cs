@@ -93,7 +93,12 @@ sealed class Overlay:Form {
 sealed class Canvas:Control {
     public readonly MapArt Art;
     public Action<string> Hint;
-    public bool Follow=true;
+    public bool Follow {get;private set;}=true;
+    public bool Overview {get;private set;}
+    public bool Preview=>landmark.HasValue;
+    public const float HomeZoom=5.25f;
+    V? landmark;
+    V framedFrom;
     bool held,moved;
     Point origin;
     V initial;
@@ -104,8 +109,27 @@ sealed class Canvas:Control {
         if(Art.Player!=null && ClientSize.Width>0 && ClientSize.Height>0)Art.Draw(e.Graphics,ClientSize);
     }
     public void Recenter(V position,float zoom,bool track) {
+        Overview=false;landmark=track?(V?)null:position;
         Follow=track;Art.Center=position;Art.FloorZ=position.Z;Art.Scale=zoom;
         Invalidate();
+    }
+    V FloorAnchor {
+        get {var p=landmark??Art.Player.Point;p.Z=Art.FloorZ;return p;}
+    }
+    public void ShowFloor() {
+        framedFrom=FloorAnchor;
+        var frame=Floors.Frame(Art.Route,framedFrom,Art.Band,ClientSize);
+        Art.Center=frame.center;Art.Scale=frame.zoom;
+        Follow=false;Overview=true;Invalidate();
+    }
+    public void TrackFloor(float height) {
+        // Dragging detaches the camera in XY only. A deliberately selected landmark keeps its own Z.
+        if(landmark.HasValue)return;
+        Art.FloorZ=height;
+        if(Follow){Art.Center=Art.Player.Point;return;}
+        if(Math.Abs(framedFrom.Z-height)<=2.5f && V.DistanceSquared(framedFrom,FloorAnchor)<=900)return;
+        if(Overview) {if(Visible)ShowFloor();}
+        else if(!held)Recenter(FloorAnchor,HomeZoom,true);
     }
     protected override void OnMouseDown(MouseEventArgs e) {
         Focus();origin=e.Location;held=e.Button==MouseButtons.Left;moved=false;initial=Art.Center;Capture=held;
@@ -114,7 +138,8 @@ sealed class Canvas:Control {
         if(held) {
             int dx=e.X-origin.X,dy=e.Y-origin.Y;
             if(Math.Abs(dx)+Math.Abs(dy)<4 && !moved)return;
-            moved=true; Follow=false;Cursor=Cursors.SizeAll;Art.Center=initial-new V(dx/Art.Scale,dy/Art.Scale,0);Invalidate();
+            if(!moved)framedFrom=FloorAnchor;
+            moved=true;Follow=false;Overview=false;Cursor=Cursors.SizeAll;Art.Center=initial-new V(dx/Art.Scale,dy/Art.Scale,0);Invalidate();
             return;
         }
         var m=Art.Hit(e.Location);
@@ -138,7 +163,13 @@ sealed class Canvas:Control {
     }
     protected override void OnMouseWheel(MouseEventArgs e) {
         var point=Art.Position(e.Location);
-        Art.Scale=Math.Min(50,Math.Max(.19f,Art.Scale*(float)Math.Pow(1.24,e.Delta/120.0)));
+        float zoom=Math.Min(50,Art.Scale*(float)Math.Pow(1.24,e.Delta/120.0));
+        if(e.Delta<0 && zoom<4 && Art.Player!=null) {
+            float limit=Math.Min(4,Floors.Frame(Art.Route,FloorAnchor,Art.Band,ClientSize).zoom*.75f);
+            zoom=Math.Max(zoom,Math.Min(limit,Art.Scale));
+        }
+        if(zoom==Art.Scale)return;
+        Overview=false;Art.Scale=Math.Max(.19f,zoom);
         if(!Follow || !Art.Live)Art.Center+=point-Art.Position(e.Location);
         Invalidate();
     }
@@ -232,7 +263,7 @@ sealed class Explorer:Form {
         source=LabelAt("",57,26,Green,13);
         place=LabelAt("",83,32,White,15,true);
         stats=LabelAt("",114,26,Muted,13);
-        Btn("回到位置",19,151,110,()=>Home()); Btn("查看全图",138,151,110,All);
+        Btn("回到位置",19,151,110,()=>Home()); Btn("本层全图",138,151,110,All);
         LabelAt("地标定位",202,24,Gold,13,true);
         locations=new ComboBox {Location=new Point(19,231),Width=229,DropDownStyle=ComboBoxStyle.DropDownList,
             DrawMode=DrawMode.OwnerDrawFixed,ItemHeight=25,DropDownWidth=330,FlatStyle=FlatStyle.Flat,BackColor=Ink,ForeColor=White};
@@ -373,7 +404,8 @@ sealed class Explorer:Form {
         if(area.Height<300)return;
         area.Inflate(-area.Width/24,-area.Height/24);
         overlay.Hide();Bounds=area;
-        if(map.Follow)Home();
+        if(map.Follow || map.Preview)Home();
+        else if(map.Overview)map.ShowFloor();
         Show();SetForegroundWindow(Handle);Activate();map.Focus();
     }
     void BeginTrack(V start) {
@@ -382,7 +414,7 @@ sealed class Explorer:Form {
         tracking=trail.Load(save?.Slot??"Pending-"+Guid.NewGuid().ToString("N"),legacy);
         trackWarning=tracking?null:"无法读取或保存足迹，已暂停记录。请检查本地记录文件。";
         (save??new Progress()).Apply(world);
-        route.Set(null);map.Follow=true;hover=null;updateMini=true;
+        route.Set(null);Home();hover=null;updateMini=true;
         Stats();
     }
     void EndTrack() {
@@ -407,12 +439,14 @@ sealed class Explorer:Form {
     string Count(Kind k)=>world.Marks.Count(m=>m.Kind==k && m.Seen)+" / "+world.Marks.Count(m=>m.Kind==k);
     void Home() {
         large.ThisFloorOnly=mini.ThisFloorOnly;
-        map.Recenter(large.Player.Point,5.25f,true);large.FloorZ=ground;Sync();
+        map.Recenter(large.Player.Point,Canvas.HomeZoom,true);large.FloorZ=ground;Sync();
     }
-    void All(){
-        map.Recenter(new V(108,270,large.FloorZ),Math.Min((map.Width-24)/1350f,(map.Height-24)/1320f),false);
+    void All()=>map.ShowFloor();
+    void Layer(){
+        large.ThisFloorOnly=mini.ThisFloorOnly=!large.ThisFloorOnly;
+        if(map.Overview)map.ShowFloor();
+        hover=null;Message();
     }
-    void Layer(){large.ThisFloorOnly=mini.ThisFloorOnly=!large.ThisFloorOnly;hover=null;Message();}
     void Sync() {
         layers.Text=(large.ThisFloorOnly?"查看本层":"自动分层")+"   ·   Alt + L";
     }
@@ -485,7 +519,7 @@ sealed class Explorer:Form {
         if(changed || ticks==0 || updateMini) {
             ground=large.Stack.Height;
             mini.Center=p.Point;mini.FloorZ=ground;
-            if(map.Follow){large.Center=p.Point;large.FloorZ=ground;}
+            map.TrackFloor(ground);
             route.Update(p.Point);
             updateLarge=true;
         }

@@ -49,6 +49,33 @@ class UiCheck {
             if(!xmap.ThisFloorOnly || xmap.FloorZ!=height)throw new Exception("Overview changed layers");
             layer.PerformClick();
             if(xmap.ThisFloorOnly || small.ThisFloorOnly || !layer.Text.StartsWith("自动分层"))throw new Exception("Two-mode cycle failed");
+            var lab=w.Locations["AI_Ossi_Save"].Point;
+            var gate=w.Locations["Autumn_Teleporter"];
+            var castle=w.Locations["Castle_Start_Save"].Point;
+            xmap.Player=new Pose(0,0,0,0){Point=lab+new Vector3(0,0,.9f)};
+            canvas.Recenter(lab,Canvas.HomeZoom,true);
+            Mouse("OnMouseWheel",250,300,-3600);
+            if(xmap.Scale<2.5f || xmap.FloorZ!=lab.Z)throw new Exception("Scrolled out to empty world");
+            Mouse("OnMouseDown",200,100);Mouse("OnMouseMove",340,190);Mouse("OnMouseUp",340,190);
+            var pan=xmap.Center;
+            canvas.TrackFloor(lab.Z+1);
+            if(xmap.FloorZ!=lab.Z+1 || xmap.Center!=pan)throw new Exception("Pan froze the live height");
+            canvas.TrackFloor(lab.Z);
+            Call("All");
+            using(var pic=new Bitmap(canvas.Width,canvas.Height))using(var g=Graphics.FromImage(pic)){
+                xmap.Draw(g,pic.Size);
+                if(!canvas.Overview || !xmap.Hits.Any(h=>h.mark==gate))throw new Exception("Gate missing in lab overview");
+                layer.PerformClick();xmap.Draw(g,pic.Size);
+                if(xmap.Hits.Any(h=>h.mark==gate))throw new Exception("Shrine leaked into strict floor");
+                layer.PerformClick();
+            }
+            xmap.Player.Point=castle+new Vector3(0,0,.9f);
+            canvas.TrackFloor(castle.Z);
+            if(!canvas.Overview || xmap.FloorZ!=castle.Z || Vector3.Distance(xmap.Center,castle)>220)
+                throw new Exception("Stale overview after teleport");
+            canvas.Recenter(lab,6,false);canvas.TrackFloor(castle.Z);
+            if(xmap.FloorZ!=lab.Z)throw new Exception("Lost landmark preview");
+            xmap.Player=p;
             Call("Home");
             if(!canvas.Follow)throw new Exception("Home failed");
             var panel=m.Controls.OfType<Panel>().Single(c=>c.Dock==DockStyle.Left);

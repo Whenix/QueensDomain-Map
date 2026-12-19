@@ -68,6 +68,23 @@ class Check {
        }
        foreach(var l in m.Locations.Values.Take(3)) Console.WriteLine(l.Title+" "+l.Point);
        var home=m.Locations["AI_Ossi_Save"];
+       var overviewRoute=new Route(m);
+       var viewSize=new Size(1707,1144);
+       var lab=Floors.Frame(overviewRoute,home.Point,12,viewSize);
+       bool Fits(Vector3 v,Vector3 center,float zoom)=>
+           Math.Abs(v.X-center.X)*zoom<viewSize.Width*.5f && Math.Abs(v.Y-center.Y)*zoom<viewSize.Height*.5f;
+       if(lab.zoom<5 || !Fits(m.Locations["Autumn_Teleporter"].Point,lab.center,lab.zoom) ||
+          Fits(m.Locations["AI_Scrap_Save"].Point,lab.center,lab.zoom))
+          throw new Exception("Lab floor framed remote islands or lost the connected shrine");
+       foreach(var spot in m.Locations.Values)foreach(float band in new[]{2.5f,12f}) {
+           var frame=Floors.Frame(overviewRoute,spot.Point,band,viewSize);
+           if(!Fits(spot.Point,frame.center,frame.zoom) || frame.center.Z!=spot.Point.Z)
+               throw new Exception("Current floor anchor outside the map: "+spot.Id);
+       }
+       var gap=new Vector3(1500,1500,-140);
+       var empty=Floors.Frame(overviewRoute,gap,12,viewSize);
+       if(empty.center!=gap || empty.zoom<=0)throw new Exception("No navmesh fallback");
+       Console.WriteLine("Floor frames OK: 41 landmarks x 2 modes, lab and lift fallback");
        var wall=m.Marks.Single(mark=>mark.Kind==Kind.Secret && Vector3.Distance(mark.Point,new Vector3(4.03f,-4.07f,2.26f))<.08f);
        Console.WriteLine($"{wall.Title} · matches {m.Marks.Count(x=>x.Contents!=null)} containers");
        if(!wall.Title.Contains("女巫魔导书"))throw new Exception("Missing Grimoire");
