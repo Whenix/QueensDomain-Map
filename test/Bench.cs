@@ -22,7 +22,7 @@ class Bench {
     Console.WriteLine($"load {timer.ElapsedMilliseconds} ms faces={world.Ground.Count} POIs={world.Marks.Count} heap={GC.GetTotalMemory(true)/1048576}MiB");
     var p=new Pose(495,430,168,125);var t=new Trail(keep:true);var r=new Route(world);
     var a=new MapArt(world,t,r,true){Loot=true,Live=true,Player=p,Center=p.Point,FloorZ=p.Point.Z-.9f,Scale=316/90f};
-    a.Stack.Update(world,p.Point);
+    a.Stack.Update(p.Point);
     using(var buf=new Bitmap(632,632))using(var final=new Bitmap(316,316))
     using(var g=Graphics.FromImage(buf))using(var outer=Graphics.FromImage(final)) {
        g.ScaleTransform(2,2); outer.InterpolationMode=InterpolationMode.Bilinear;outer.PixelOffsetMode=PixelOffsetMode.Half;

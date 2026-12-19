@@ -18,7 +18,7 @@ class UiCheck {
         var t=new Trail();
         var xmap=typeof(Explorer).GetField("large",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(m) as MapArt;
         xmap.Trail.Samples.AddRange(t.Samples); xmap.Player=p;xmap.Live=true;xmap.Center=p.Point;xmap.FloorZ=p.Point.Z-.9f;
-        xmap.Stack.Update(w,p.Point);
+        xmap.Stack.Update(p.Point);
         object Field(string key)=>typeof(Explorer).GetField(key,BindingFlags.NonPublic|BindingFlags.Instance).GetValue(m);
         void Call(string method,params object[] values)=>typeof(Explorer).GetMethod(method,BindingFlags.NonPublic|BindingFlags.Instance).Invoke(m,values);
         var area=new Form{FormBorderStyle=FormBorderStyle.None,Size=new Size(1500,920),Opacity=0};
@@ -126,7 +126,7 @@ class UiCheck {
             m.DrawToBitmap(b,new Rectangle(0,0,b.Width,b.Height));b.Save("test/full.png");
         }
         var a1=new MapArt(w,t,r,true){Live=true,Player=p,Center=p.Point,FloorZ=p.Point.Z-.9f,Scale=4};
-        a1.Stack.Update(w,p.Point);
+        a1.Stack.Update(p.Point);
         using(var b=new Bitmap(360,360))
         using(var g=Graphics.FromImage(b)) {
            a1.Draw(g,b.Size);

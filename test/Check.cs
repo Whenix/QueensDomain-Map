@@ -11,6 +11,11 @@ class Check {
        var sw = System.Diagnostics.Stopwatch.StartNew();
        var m=new World(args[0]);
        Console.WriteLine($"{sw.ElapsedMilliseconds} ms {m.Ground.Count} faces {m.Ground.Sum(x=>x.Next.Count)/2} connections");
+       Console.WriteLine(string.Join(", ",m.Ground.GroupBy(f=>f.Material).Select(g=>$"{g.Key} {g.Count()}")));
+       foreach(var land in new[]{new Vector3(4,-5,1),new Vector3(60,585,-329),new Vector3(24,-49,2)}){
+           var local=m.Ground.Where(f=>Vector3.DistanceSquared(f.Center,land)<400);
+           Console.WriteLine(land+" "+string.Join(", ",local.GroupBy(f=>f.Material).Select(g=>$"{g.Key} {g.Count()}")));
+       }
        foreach(var g in m.Marks.GroupBy(p=>p.Kind))Console.WriteLine($"{g.Key} {g.Count()}");
        var items=m.Marks.Where(p=>p.Kind==Kind.Item).Concat(m.Marks.Where(p=>p.Contents!=null).SelectMany(p=>p.Contents)).ToList();
        if(items.Any(p=>p.Name.Contains("{") || p.Name.Contains("}")))throw new Exception("Unresolved item label");
@@ -64,11 +69,10 @@ class Check {
        new Progress().Apply(m);
        var fresh=new Pose(495,430,168,125);
        var sample=new MapArt(m,new Trail(),new Route(m),true){Live=true,Loot=true,Player=fresh,Center=fresh.Point,FloorZ=fresh.Point.Z-.9f,Scale=3.51f};
-       sample.Stack.Update(m,fresh.Point);
+       sample.Stack.Update(fresh.Point);
        float baseZ=sample.Stack.Height;
-       for(int i=0;i<45;i++)sample.Stack.Update(m,fresh.Point+new Vector3(0,0,i%2==0?.6f:-.6f));
+       for(int i=0;i<45;i++)sample.Stack.Update(fresh.Point+new Vector3(0,0,i%2==0?1.3f:-1.3f));
        if(sample.Stack.Height!=baseZ)throw new Exception("Floor jitter");
-       Console.WriteLine("Local levels "+string.Join(", ",sample.Stack.Levels)+" area "+m.AreaAt(fresh.Point));
        if(m.AreaAt(fresh.Point)!="尼亚希德岛")throw new Exception("Area mismatch");
        for(int x=-4;x<=5;x++)for(int y=-10;y<=16;y++)
            if(m.AreaAt(new Vector3(x,y,1.3f))!="尼亚希德岛")throw new Exception($"Start area mismatch {x} {y}");
@@ -77,8 +81,14 @@ class Check {
           sample.Draw(g,pic.Size);pic.Save("test/secret.png");
           if(!sample.Hits.Any(h=>h.mark==wall))throw new Exception("Hidden secret");
        }
-       for(int i=0;i<4;i++)sample.Stack.Update(m,fresh.Point+new Vector3(0,0,4));
+       for(int i=0;i<28;i++){
+           float before=sample.Stack.Height;
+           sample.Stack.Update(fresh.Point+new Vector3(0,0,4));
+           if(Math.Abs(before-sample.Stack.Height)>.401f)throw new Exception("Floor jumped during climb");
+       }
        if(Math.Abs(sample.Stack.Height-baseZ-4)>.1)throw new Exception("Floor locked");
+       sample.Stack.Update(fresh.Point-new Vector3(0,0,60));
+       if(Math.Abs(sample.Stack.Height-baseZ+60)>.1f)throw new Exception("Slow teleport");
        Console.WriteLine($"{home.Title} {home.Point}");
        int wrong=m.Ground.Where((f,i)=>!m.Blocks.TryGetValue(((int)Math.Floor(f.Center.X/10),(int)Math.Floor(f.Center.Y/10)),out var block) || !block.Contains(i)).Count();
        Console.WriteLine("bad cells "+wrong);

@@ -125,13 +125,6 @@ sealed class Canvas:Control {
     protected override void OnMouseUp(MouseEventArgs e) {
         Capture=false;held=false;Cursor=Cursors.Cross;
         if(moved || Art.Player==null)return;
-        if(e.Button==MouseButtons.Left && Math.Abs(e.X-(Width-50))<31) {
-            var levels=Art.Stack.Levels;
-            for(int i=0;i<levels.Count;i++) {
-                if(Math.Abs(e.Y-Floors.Y(Height,false,levels.Count,i))>9)continue;
-                Art.FloorZ=levels[i];Art.ThisFloorOnly=true;Follow=false;Invalidate();return;
-            }
-        }
         if(e.Button==MouseButtons.Right) Art.Route.Set(null);
         else if(e.Button==MouseButtons.Left) {
             var target=Art.Hit(e.Location)?.Point??Art.Route.Snap(Art.Position(e.Location),Art.Band);
@@ -229,7 +222,7 @@ sealed class Explorer:Form {
         };
         bar.Controls.Add(locations);
         layers=Btn("",19,273,229,Layer);
-        LabelAt("浅绿为本层，蓝色在下，黄褐在上",313,26,Muted,13);
+        LabelAt("近处路面清晰，远层淡出",313,26,Muted,13);
         var keep=new CheckBox{Name="KeepTrail",Text="开启足迹保留",Location=new Point(20,340),
             Size=new Size(130,28),Checked=trail.Keep,ForeColor=White};
         var duration=LabelAt("",343,23,Muted,12);
@@ -374,7 +367,7 @@ sealed class Explorer:Form {
     }
     void Message(){
         status.Text=trackWarning??hover??(route.Goal.HasValue?route.Status:alternateMapKey?"M 被占用，请用 Alt + M 展开或收起地图。":anyFailed?"部分快捷键被占用，可使用侧栏按钮":
-             "拖动查看周围道路，点击目的地找路。路径仅供参考，部分跳台和升降机没有连线。");
+             "");
     }
     void KeysActive(bool active) {
         if(active==keysOn)return;keysOn=active;anyFailed=false;alternateMapKey=false;
@@ -426,7 +419,7 @@ sealed class Explorer:Form {
         if(live==null || menu || Visible)trail.Break();else if(tracking)trail.Add(p.Point,now);
         large.Live=mini.Live=live!=null;
         large.Player=mini.Player=p;
-        changed|=large.Stack.Update(world,p.Point);
+        changed|=large.Stack.Update(p.Point);
         if(changed || ticks==0 || updateMini) {
             ground=large.Stack.Height;
             mini.Center=p.Point;mini.FloorZ=ground;

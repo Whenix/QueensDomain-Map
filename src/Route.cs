@@ -56,7 +56,7 @@ class Route {
         if(start==previous && Path.Count>0){Path[0]=from;return;}
         if(start==previous && Status!="")return;
         previous=start;Path.Clear();
-        Status="网格未连通，留意门、跳台或升降机";
+        Status="未找到连通路线";
         if(start<0 || end<0)return;
         var frontier=new SortedSet<(float cost,int node)>();
         var costs=new Dictionary<int,float>{{start,0}};
@@ -69,7 +69,7 @@ class Route {
                 while(i!=start) { var edge=prev[i];Path.Add(edge.mid);i=edge.node; }
                 Path.Add(from);Path.Reverse();
                 float length=0;for(int k=1;k<Path.Count;k++)length+=V.Distance(Path[k-1],Path[k]);
-                Status=$"参考路线约 {length:F0} 米 · 门锁和机关以游戏为准";
+                Status=$"路线约 {length:F0} 米";
                 return;
             }
             var f=World.Ground[i];
