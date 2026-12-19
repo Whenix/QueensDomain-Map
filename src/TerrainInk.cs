@@ -10,7 +10,8 @@ sealed class TerrainInk {
     static readonly Color[] colors={
         Color.FromArgb(130,145,137), Color.FromArgb(143,151,143), Color.FromArgb(155,161,148),
         Color.FromArgb(119,148,121), Color.FromArgb(188,164,122), Color.FromArgb(160,132,101),
-        Color.FromArgb(113,146,154), Color.FromArgb(162,112,97), Color.FromArgb(75,132,141)
+        Color.FromArgb(113,146,154), Color.FromArgb(162,112,97), Color.FromArgb(114,214,209),
+        Color.FromArgb(26,94,106)
     };
     // Quarter-metre buckets nearby, metre buckets farther away. No lower height cutoff.
     public const int Steps=1060;
@@ -81,16 +82,16 @@ sealed class TerrainInk {
     Vertex[] vertices=new Vertex[8192];
     int[] indices=new int[24576];
     int n,m;
-    public void Add(MapArt art,Face face,int depth,float scale,float focus) {
+    public void Add(MapArt art,Face face,Surface material,int depth,float scale,float focus,int shadeLimit) {
         int start=n;
         int length=face.Corners.Length;
         if(n+length+1>vertices.Length)Array.Resize(ref vertices,vertices.Length*2);
         if(m+length*3>indices.Length)Array.Resize(ref indices,indices.Length*2);
-        vertices[n++]=new Vertex(art.Screen(face.Center),scale,Fill(face.Material,depth));
+        vertices[n++]=new Vertex(art.Screen(face.Center),scale,Fill(material,Math.Min(depth,shadeLimit)));
         for(int i=0;i<length;i++) {
             var p=face.Corners[i];
-            int d=Depth(p.Z-focus,art.ThisFloorOnly);
-            var c=face.CornerColors==null?Fill(face.Material,d):Shade(face.CornerColors[i],light[d]);
+            int d=Math.Min(Depth(p.Z-focus,art.LimitToFloor),shadeLimit);
+            var c=face.CornerColors==null || material==Surface.Water?Fill(material,d):Shade(face.CornerColors[i],light[d]);
             vertices[n++]=new Vertex(art.Screen(p),scale,c);
         }
         var center=vertices[start];

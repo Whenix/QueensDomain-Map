@@ -217,12 +217,54 @@ class Check {
            Console.WriteLine($"Deep bend {visible}/{bend.Count}, metal landing and 80 m drop OK");
        }
        if(r.Snap(gap,false)!=gap)throw new Exception("Snapped outside the map");
+       // On this beach the navigation mesh jumps from wet sand to a tunnel 200 m below.
+       var shore=new Vector3(-1.31f,15.86f,-1.31f);
+       var seaPoint=shore+new Vector3(1.44f,6,0);
+       var seaLevel=m.Water.At(seaPoint,float.MinValue,0);
+       if(Math.Abs(seaLevel+1.125f)>.02f || m.Ground.Any(f=>f.Material==Surface.DeepWater) ||
+          m.Water.Below(gap)!=float.MinValue)throw new Exception("Ocean geometry or dry fallback");
+       using(var beach=new MapArt(m,new Trail(keep:false),new Route(m),false) {
+           Player=new Pose(0,0,0,166){Point=shore+new Vector3(0,0,.9f)},Live=true,
+           Center=shore,FloorZ=shore.Z,Scale=9,Depth=new DepthRange(m)})
+       using(var image=new Bitmap(720,580))using(var g=Graphics.FromImage(image)) {
+           var d=beach.Depth;
+           d.Layout(image.Size);d.Track(shore);
+           void Paint()=>beach.Draw(g,image.Size);
+           Paint();
+           var seaPixel=Point.Round(beach.Screen(seaPoint));
+           foreach(bool mini in new[]{true,false}) {
+               beach.Mini=mini;Paint();
+               if(beach.Lower!=-2 || Math.Abs(beach.Upper-shore.Z-12)>.01f || beach.Target(seaPixel)!=null ||
+                  image.GetPixel(seaPixel.X,seaPixel.Y)!=TerrainInk.Fill(Surface.DeepWater,0) ||
+                  beach.Hits.Any(h=>h.mark.Point.Z<beach.Lower))throw new Exception("Basement visible through sea");
+               int sand=0;
+               for(int y=240;y<320;y+=2)for(int x=308;x<412;x+=2)
+                   if(image.GetPixel(x,y)==TerrainInk.Fill(Surface.Water,0))sand++;
+               if(sand<20 || !beach.Target(Point.Round(beach.Screen(shore))).HasValue)
+                   throw new Exception("Missing walkable shallows");
+           }
+           // Including the tunnel in the range must not punch a hole through the sea.
+           d.Begin(new Point(d.Rail+40,d.Y(d.Low)+12));d.Move(d.Y(-230)+12);d.End();Paint();
+           if(d.Automatic || Math.Abs(d.Low+230)>3)throw new Exception("Narrow lower grip");
+           if(beach.Target(seaPixel)!=null)throw new Exception("Water no longer occludes");
+           d.Begin(new Point(d.Rail,d.Y(d.High)));d.Move(d.Y(-6));d.End();Paint();
+           bool Tunnel()=>beach.Target(seaPixel)?.Z< -190 && image.GetPixel(seaPixel.X,seaPixel.Y)!=TerrainInk.Fill(Surface.DeepWater,0);
+           if(!Tunnel())throw new Exception("Manual depth hid tunnel");
+           beach.Mini=true;Paint();
+           if(beach.Target(seaPixel)!=null)throw new Exception("Manual depth changed the minimap");
+           beach.Mini=false;d.Reset();Paint();
+           if(beach.Target(seaPixel)!=null || d.High!=11 || d.Low!=-2)throw new Exception("Reset lost water");
+           beach.FloorZ=-202;d.Track(new Vector3(shore.X,shore.Y,-202));Paint();
+           if(!Tunnel() || d.High!=-190)throw new Exception("Sea followed player underground");
+           Console.WriteLine("Beach, water occlusion, shallows, manual dive, reset and underground OK");
+       }
        // The castle used to disappear at the old 1.4x detail threshold.
        var castle=m.Locations["Castle_Start_Save"].Point;
        castle.Z=-348;
        using(var art=new MapArt(m,walk,r,false){Live=true,Player=fresh,Center=castle,FloorZ=castle.Z,Depth=new DepthRange(m)})
        using(var b=new Bitmap(764,832))using(var g=Graphics.FromImage(b)) {
            var depth=art.Depth;
+           depth.Track(castle);
            depth.Layout(b.Size);
            int Coverage(){
                art.Draw(g,b.Size);
@@ -231,6 +273,12 @@ class Check {
                    if(b.GetPixel(x,y).G>=MapArt.Sea.G+20)lit++;
                return lit;
            }
+           art.Scale=1.39f;int local=Coverage();
+           art.Scale=1.41f;int zoomed=Coverage();
+           if(zoomed<local*.90f || !depth.Automatic || art.Upper!=-336 || zoomed==0)
+               throw new Exception("Castle clipped by zoom in automatic range");
+           // The upper castle is more than 12 m above the sample. Check it at full depth too.
+           depth.ShowAll();
            art.Scale=1.39f;int before=Coverage();
            art.Scale=1.41f;int after=Coverage();
            if(before<2300 || after<before*.90f)throw new Exception("Castle clipped by zoom");
@@ -239,7 +287,8 @@ class Check {
            if(hidden>=after*.5f || art.Hits.Any(h=>h.mark.Point.Z>depth.High))throw new Exception("Upper bound ignored");
            var above=r.Snap(castle,false,depth.Low,depth.High);
            if(above.Z>depth.High && above!=castle)throw new Exception("Snap picked outside depth range");
-           depth.Reset();if(Coverage()!=after)throw new Exception("Terrain cache not restored");
+           depth.Reset();if(Coverage()!=zoomed)throw new Exception("Terrain cache not restored");
+           depth.ShowAll();
            depth.Begin(new Point(depth.Rail,depth.Bottom));depth.Move(depth.Y(-100));depth.End();
            Coverage();
            if(art.Hits.Any(h=>h.mark.Point.Z<depth.Low))throw new Exception("Lower bound ignored");

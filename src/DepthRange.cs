@@ -1,10 +1,14 @@
 using System;
 using System.Drawing;
+using System.Numerics;
 using static QueensMap.MapArt;
 
 namespace QueensMap {
-// Both handles are absolute world heights. Zoom and live position never change the selection.
+// Follow the floor until a handle is moved. Manual limits are absolute world heights.
 sealed class DepthRange {
+    readonly WaterMap water;
+    Vector3 anchor;
+    public bool Automatic {get;private set;}
     public readonly int Min,Max;
     public int Low {get;private set;}
     public int High {get;private set;}
@@ -17,9 +21,11 @@ sealed class DepthRange {
     public bool Dragging=>drag!=Part.None;
     public int Rail=>Bounds.Left+51;
     public int Top=>Bounds.Top+68;
-    public int Bottom=>Bounds.Bottom-62;
-    const int Gap=26;
+    public int Bottom=>Bounds.Bottom-85;
+    const int Gap=30;
+    bool Tight=>Y(Low)-Y(High)<16;
     public DepthRange(World world) {
+        water=world.Water;
         float low=0,high=0;
         void Include(float z){low=Math.Min(low,z);high=Math.Max(high,z);}
         foreach(var f in world.Ground)foreach(var p in f.Corners)Include(p.Z);
@@ -29,9 +35,17 @@ sealed class DepthRange {
         Max=Math.Max(Min+10,10*(int)Math.Ceiling(high/10));
         Reset();
     }
-    public void Reset(){Low=Min;High=Max;wheelRemainder=0;End();}
+    public void Track(Vector3 point) {
+        anchor=point;
+        if(!Automatic || Dragging)return;
+        float bottom=water.Below(point);
+        Low=(int)Math.Max(Min,Math.Min(Max-1,bottom));
+        High=(int)Math.Round(Math.Max(Low+1,Math.Min(Max,point.Z+Floors.Headroom)));
+    }
+    public void Reset(){End();Automatic=true;wheelRemainder=0;Track(anchor);}
+    public void ShowAll(){End();Automatic=false;wheelRemainder=0;Low=Min;High=Max;}
     public void Layout(Size size) {
-        int height=Collapsed?54:Math.Min(430,Math.Max(180,size.Height-40));
+        int height=Collapsed?54:Math.Min(452,Math.Max(204,size.Height-40));
         Bounds=new Rectangle(size.Width-148,16,132,height);
     }
     public int Y(float z)=>Top+(int)Math.Round((Max-Math.Max(Min,Math.Min(Max,z)))*(Bottom-Top)/(Max-Min));
@@ -40,10 +54,12 @@ sealed class DepthRange {
     int UpperLabel=>Math.Max(Top,Math.Min(Y(High),Math.Min(Bottom-Gap,(Y(High)+Y(Low)-Gap)/2)));
     int LowerLabel=>Math.Max(UpperLabel+Gap,Y(Low));
     Part Nearest(Point p) {
-        int upper=p.X>Rail+9?UpperLabel:Y(High),lower=p.X>Rail+9?LowerLabel:Y(Low);
+        bool label=p.X>Rail+9 || Tight;
+        int upper=label?UpperLabel:Y(High),lower=label?LowerLabel:Y(Low);
         return p.Y<=(upper+lower)/2?Part.Upper:Part.Lower;
     }
     void Adjust(Part part,int low,int high,int delta) {
+        if(delta!=0)Automatic=false;
         if(part==Part.Upper)High=Math.Min(Max,Math.Max(low+1,high+delta));
         else if(part==Part.Lower)Low=Math.Max(Min,Math.Min(high-1,low+delta));
         else {
@@ -55,8 +71,9 @@ sealed class DepthRange {
         End();
         if(Collapsed || p.Y<Bounds.Top+39){Collapsed=!Collapsed;return;}
         if(p.Y>=Bounds.Bottom-41){Reset();return;}
-        bool grip=p.X>Rail+9 && (Math.Abs(p.Y-UpperLabel)<=12 || Math.Abs(p.Y-LowerLabel)<=12);
-        if(!grip && p.Y>Y(High)+7 && p.Y<Y(Low)-7)drag=Part.Band;
+        bool grip=(p.X>Rail+9 || Tight && p.X>=Rail+4) && (Math.Abs(p.Y-UpperLabel)<=12 || Math.Abs(p.Y-LowerLabel)<=12);
+        int inset=Tight?0:7;
+        if(!grip && p.Y>Y(High)+inset && p.Y<Y(Low)-inset)drag=Part.Band;
         else {
             drag=Nearest(p);
             int handle=drag==Part.Upper?Y(High):Y(Low);
@@ -96,20 +113,27 @@ sealed class DepthRange {
                 Text(g,z.ToString(),x+22,ty,Muted,Tiny);
             }
             accent.Width=4;
-            g.DrawLine(accent,Rail,Y(High),Rail,Y(Low));
+            g.DrawLine(accent,Rail,Y(High),Rail,Math.Max(Y(High)+1,Y(Low)));
             void Grip(int value,int labelY) {
                 int pos=Y(value);
-                g.DrawLine(border,Rail+5,pos,Rail+13,labelY);
+                int gx=Tight?Rail+11:Rail,gy=Tight?labelY:pos;
+                g.DrawLine(border,Rail,pos,Rail+13,labelY);
                 g.FillRectangle(plate,Rail+12,labelY-11,61,22);
                 Text(g,value+" m",Rail+42,labelY,Gold,Tiny);
-                g.FillEllipse(Brushes.Black,Rail-7,pos-7,14,14);
-                g.FillEllipse(knob,Rail-5,pos-5,10,10);
+                g.FillEllipse(Brushes.Black,gx-7,gy-7,14,14);
+                g.FillEllipse(knob,gx-5,gy-5,10,10);
             }
             Grip(High,UpperLabel);Grip(Low,LowerLabel);
             int here=Y(playerZ);
             g.FillPolygon(active,new[]{new Point(Rail-7,here),new Point(Rail-15,here-5),new Point(Rail-15,here+5)});
+            int legend=Bounds.Bottom-55;
+            void Key(int left,Surface type,string name) {
+                using(var swatch=new SolidBrush(TerrainInk.Fill(type,0)))g.FillRectangle(swatch,left,legend-5,10,10);
+                Text(g,name,left+29,legend,Muted,Tiny);
+            }
+            Key(x+16,Surface.Water,"浅滩");Key(x+76,Surface.DeepWater,"水面");
             g.FillRectangle(plate,x+10,Bounds.Bottom-37,112,27);
-            Text(g,"重置范围",mid,Bounds.Bottom-24,Limited?White:Muted);
+            Text(g,Automatic?"自动跟随中":"恢复自动范围",mid,Bounds.Bottom-24,Automatic?Green:White);
         }
     }
 }

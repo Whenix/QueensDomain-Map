@@ -7,13 +7,14 @@ using System.Collections.Generic;
 
 namespace QueensMap {
 using V=Vector3;
-enum Surface : byte { Unknown, Stone, Tile, Earth, Sand, Timber, Metal, Carpet, Water }
+enum Surface : byte { Unknown, Stone, Tile, Earth, Sand, Timber, Metal, Carpet, Water, DeepWater }
 
 sealed partial class World {
     // Broad metal tops (pipes, jump platforms) may have collision but no navigation polygon.
     // Keep these out of the routing graph and index them by centre for the detailed views.
     readonly Dictionary<(int,int),List<Face>> Metal=new Dictionary<(int,int),List<Face>>();
     const int MetalCell=10;
+    public readonly WaterMap Water=new WaterMap();
 
     // Match the centre of each walkable polygon to the surface directly beneath it.
     void ReadSurfaces(GamePak pak) {
@@ -30,6 +31,7 @@ sealed partial class World {
         void Match(V a,V b,V c,Surface material){
             V u=b-a,v=c-a,n=V.Cross(u,v);
             if(Math.Abs(n.Z)<.0001f || n.Z*n.Z<.25f*n.LengthSquared())return;
+            if(material==Surface.Water && n.Z>0 && n.Z*n.Z>=.95f*n.LengthSquared())Water.Add(a,b,c);
             int left=Cell(Math.Min(a.X,Math.Min(b.X,c.X))),right=Cell(Math.Max(a.X,Math.Max(b.X,c.X)));
             int top=Cell(Math.Min(a.Y,Math.Min(b.Y,c.Y))),bottom=Cell(Math.Max(a.Y,Math.Max(b.Y,c.Y)));
             if(right-left>80 || bottom-top>80)return;
@@ -59,8 +61,12 @@ sealed partial class World {
             if(!pak.Has(header) || file.Contains("/Intro/") || file.Contains("PPC") || file.Contains("_Sky_"))continue;
             try {
                 var mesh=new Level(pak,header,true);
-                mesh.ReadSurfaceMesh(pak,file,cache,Match);
+                // SipehaWorld has its own ocean in a separate coordinate system.
+                if(file.Contains("/SipehaWorld/"))
+                    mesh.ReadSurfaceMesh(pak,file,cache,(a,b,c,m)=>{if(m!=Surface.Water)Match(a,b,c,m);});
+                else mesh.ReadSurfaceMesh(pak,file,cache,Match);
             } catch(InvalidDataException) { /* Optional material data. Retain the navigation surface. */ }
+            Water.EndMesh();
         }
     }
 

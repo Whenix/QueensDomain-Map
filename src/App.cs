@@ -113,39 +113,57 @@ sealed class Canvas:Control {
     protected override void OnResize(EventArgs e) {
         base.OnResize(e);
         Art?.Depth?.Layout(ClientSize);
+        if(WholeMap && Width>0 && Height>0)FitWorld();
     }
     protected override void OnPaint(PaintEventArgs e) {
         if(Art.Player!=null && ClientSize.Width>0 && ClientSize.Height>0)Art.Draw(e.Graphics,ClientSize);
     }
     public void Recenter(V position,float zoom,bool track) {
+        Art.WorldView=false;
         mode=track?Frame.Player:Frame.Manual;landmark=track?(V?)null:position;
         Art.Center=position;Art.FloorZ=position.Z;Art.Scale=zoom;
+        Art.Depth.Track(position);
+        Art.Depth.Reset();
         Invalidate();
     }
     V FloorAnchor {
         get {var p=landmark??Art.Player.Point;p.Z=Art.FloorZ;return p;}
     }
     public void ShowFloor() {
+        if(Art.WorldView)Art.Depth.Reset();
+        Art.WorldView=false;
         framedFrom=FloorAnchor;
         var frame=Floors.Frame(Art.Route,framedFrom,Art.ThisFloorOnly,ClientSize);
         Art.Center=frame.center;Art.Scale=frame.zoom;
         mode=Frame.Floor;Invalidate();
     }
     public void ShowWorld() {
-        framedFrom=FloorAnchor;
-        var frame=Floors.WorldFrame(Art.World,Art.FloorZ,ClientSize);
-        Art.Center=frame.center;Art.Scale=frame.zoom;
-        mode=Frame.World;Invalidate();
+        if(Preview)Art.FloorZ=Art.Stack.Height;
+        landmark=null;
+        Art.Depth.Track(FloorAnchor);
+        Art.Depth.ShowAll();
+        Art.WorldView=true;
+        mode=Frame.World;
+        FitWorld();
+    }
+    // Resizing and reopening only reframe the map. Keep any range chosen after the button press.
+    public void FitWorld() {
+        int width=Math.Max(1,Art.Depth.Bounds.Left);
+        var frame=Floors.WorldFrame(Art.World,Art.FloorZ,new Size(width,Height));
+        Art.Center=frame.center+new V((Width-width)/(2*frame.zoom),0,0);
+        Art.Scale=frame.zoom;
+        Invalidate();
     }
     public void TrackFloor(float height) {
         // Dragging detaches the camera in XY only. A deliberately selected landmark keeps its own Z.
         if(landmark.HasValue)return;
         Art.FloorZ=height;
+        Art.Depth.Track(FloorAnchor);
         if(WholeMap)return;
         if(Follow){Art.Center=Art.Player.Point;return;}
         if(Math.Abs(framedFrom.Z-height)<=2.5f && V.DistanceSquared(framedFrom,FloorAnchor)<=900)return;
         if(Overview) {if(Visible)ShowFloor();}
-        else if(!held)Recenter(FloorAnchor,HomeZoom,true);
+        else if(!held){mode=Frame.Player;Art.Center=FloorAnchor;Art.Scale=HomeZoom;Invalidate();}
     }
     protected override void OnMouseDown(MouseEventArgs e) {
         if(Art.Depth.Bounds.Contains(e.Location)) {
@@ -176,7 +194,7 @@ sealed class Canvas:Control {
         }
         if(Art.Depth.Bounds.Contains(e.Location)) {
             Cursor=Cursors.Hand;
-            Hint(Art.Depth.Collapsed?"点击展开查看深度。":"拖动两端选择高度范围，拖动中间平移范围。指向端点滚动滚轮，逐米微调。");
+            Hint(Art.Depth.Collapsed?"点击展开查看深度。":"默认向上 12 米，下至当地水面。拖动数字调整范围，滚轮微调 1 米，拖动中段平移。");
             return;
         }
         Cursor=Cursors.Cross;
@@ -194,7 +212,9 @@ sealed class Canvas:Control {
         if(moved || Art.Player==null || Art.Depth.Bounds.Contains(e.Location))return;
         if(e.Button==MouseButtons.Right) Art.Route.Set(null);
         else if(e.Button==MouseButtons.Left) {
-            var target=Art.Hit(e.Location)?.Point??Art.Route.Snap(Art.Position(e.Location),Art.ThisFloorOnly,Art.Lower,Art.Upper);
+            var selected=Art.Target(e.Location);
+            if(!selected.HasValue){Hint("这里没有可选的路面。可拖动深度条查看水面以下的道路。");return;}
+            var target=selected.Value;
             if(ModifierKeys.HasFlag(Keys.Control))Art.Trail.Pin(target);
             else {Art.Route.Set(target);Art.Route.Update(Art.Player.Point);}
         }
@@ -302,10 +322,13 @@ sealed class Explorer:Form {
         source=LabelAt("",57,26,Green,13);
         place=LabelAt("",83,32,White,15,true);
         stats=LabelAt("",114,26,Muted,13);
-        var viewFont=new Font(Font.FontFamily,12,FontStyle.Regular,GraphicsUnit.Pixel);
-        Btn("回到位置",19,151,73,Home).Font=viewFont;
-        Btn("本层全图",97,151,73,map.ShowFloor).Font=viewFont;
-        Btn("查看全图",175,151,73,map.ShowWorld).Font=viewFont;
+        var viewFont=new Font(Font.FontFamily,11,FontStyle.Regular,GraphicsUnit.Pixel);
+        Btn("回到位置",19,151,70,Home).Font=viewFont;
+        Btn("本层全图",93,151,70,map.ShowFloor).Font=viewFont;
+        var worldButton=Btn("全游戏地图",167,151,81,map.ShowWorld);
+        worldButton.Font=viewFont;worldButton.ForeColor=Gold;
+        worldButton.MouseEnter+=(o,e)=>map.Hint("显示所有区域，恢复全部深度。小地图的分层设置保持不变。");
+        worldButton.MouseLeave+=(o,e)=>map.Hint(null);
         LabelAt("地标定位",202,24,Gold,13,true);
         locations=new ComboBox {Location=new Point(19,231),Width=229,DropDownStyle=ComboBoxStyle.DropDownList,
             DrawMode=DrawMode.OwnerDrawFixed,ItemHeight=25,DropDownWidth=330,FlatStyle=FlatStyle.Flat,BackColor=Ink,ForeColor=White};
@@ -446,9 +469,10 @@ sealed class Explorer:Form {
         if(area.Height<300)return;
         area.Inflate(-area.Width/24,-area.Height/24);
         overlay.Hide();Bounds=area;
-        if(map.Follow || map.Preview)Home();
+        if(map.Preview)Home();
+        else if(map.Follow)map.TrackFloor(ground);
         else if(map.Overview)map.ShowFloor();
-        else if(map.WholeMap)map.ShowWorld();
+        else if(map.WholeMap)map.FitWorld();
         Show();SetForegroundWindow(Handle);Activate();map.Focus();
     }
     void BeginTrack(V start) {
@@ -482,15 +506,17 @@ sealed class Explorer:Form {
     string Count(Kind k)=>world.Marks.Count(m=>m.Kind==k && m.Seen)+" / "+world.Marks.Count(m=>m.Kind==k);
     void Home() {
         large.ThisFloorOnly=mini.ThisFloorOnly;
-        map.Recenter(large.Player.Point,Canvas.HomeZoom,true);large.FloorZ=ground;Sync();
+        map.Recenter(large.Player.Point,Canvas.HomeZoom,true);map.TrackFloor(ground);Sync();
     }
     void Layer(){
-        large.ThisFloorOnly=mini.ThisFloorOnly=!large.ThisFloorOnly;
+        large.ThisFloorOnly=mini.ThisFloorOnly=!large.LimitToFloor;
+        if(large.WorldView)large.Depth.Reset();
+        large.WorldView=false;
         if(map.Overview)map.ShowFloor();
         hover=null;Message();
     }
     void Sync() {
-        layers.Text=(large.ThisFloorOnly?"查看本层":"自动分层")+"   ·   Alt + L";
+        layers.Text=(large.LimitToFloor?"查看本层":"自动分层")+"   ·   Alt + L";
     }
     void Message(){
         status.Text=trackWarning??hover??(route.Goal.HasValue?route.Status:alternateMapKey?"M 被占用，请用 Alt + M 展开或收起地图。":anyFailed?"部分快捷键被占用，可使用侧栏按钮":

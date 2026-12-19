@@ -44,12 +44,41 @@ class UiCheck {
             var layer=(Button)Field("layers");
             layer.PerformClick();
             if(!xmap.ThisFloorOnly || !small.ThisFloorOnly || !layer.Text.StartsWith("查看本层"))throw new Exception("Layer button failed");
-            float height=xmap.FloorZ;
             var panel=m.Controls.OfType<Panel>().Single(c=>c.Dock==DockStyle.Left);
             void Click(string name)=>panel.Controls.OfType<Button>().Single(b=>b.Text==name).PerformClick();
-            Click("查看全图");
-            if(!canvas.WholeMap || xmap.Scale>=1 || !xmap.ThisFloorOnly || xmap.FloorZ!=height)
-                throw new Exception("World map failed to fit or changed layers");
+            var range=xmap.Depth;
+            range.Begin(new Point(range.Rail,range.Top));range.Move(range.Y(-325));range.End();
+            range.Begin(new Point(range.Rail,range.Bottom));range.Move(range.Y(-390));range.End();
+            canvas.Recenter(w.Locations["Castle_Start_Save"].Point,5,false);
+            Click("全游戏地图");
+            if(!canvas.WholeMap || canvas.Preview || xmap.Scale>=1 || xmap.LimitToFloor || !small.LimitToFloor ||
+               range.Limited || xmap.FloorZ!=xmap.Stack.Height || !layer.Text.StartsWith("自动分层"))
+                throw new Exception("World map retained the depth, landmark or local filter");
+            void EntireWorld() {
+                using(var image=new Bitmap(canvas.Width,canvas.Height))using(var g=Graphics.FromImage(image)){
+                    xmap.Draw(g,image.Size);
+                    bool Outside(Vector3 point){
+                        var pixel=xmap.Screen(point);
+                        return pixel.X<0 || pixel.X>=range.Bounds.Left || pixel.Y<0 || pixel.Y>=canvas.Height;
+                    }
+                    if(w.Ground.Concat(w.MetalTops).SelectMany(f=>f.Corners).Any(Outside) ||
+                       w.Locations.Values.Any(spot=>Outside(spot.Point) || !xmap.Hits.Any(h=>h.mark==spot)))
+                        throw new Exception("World map clipped a region or landmark");
+                }
+            }
+            EntireWorld();
+            using(var image=new Bitmap(m.Width,m.Height)){
+                m.DrawToBitmap(image,m.ClientRectangle);image.Save("test/world.png");
+            }
+            int savedWidth=m.Width;
+            m.Width=800;EntireWorld();m.Width=savedWidth;
+            range.Begin(new Point(range.Rail,range.Top));range.Move(range.Y(-320));range.End();
+            canvas.FitWorld();
+            if(!range.Limited)throw new Exception("Reframing discarded a new depth range");
+            Click("全游戏地图");EntireWorld();
+            Click("回到位置");
+            if(!xmap.LimitToFloor || !small.LimitToFloor)throw new Exception("World map overwrote local floor preference");
+            Console.WriteLine("Whole world after strict view, range, preview and resize OK");
             layer.PerformClick();
             if(xmap.ThisFloorOnly || small.ThisFloorOnly || !layer.Text.StartsWith("自动分层"))throw new Exception("Two-mode cycle failed");
             var lab=w.Locations["AI_Ossi_Save"].Point;
@@ -88,7 +117,7 @@ class UiCheck {
             xmap.Player.Point=at+new Vector3(0,0,.9f);
             xmap.Stack.Update(xmap.Player.Point);
             canvas.Recenter(at,1.41f,true);
-            if(depth.Limited || depth.Top>=depth.Bottom || small.Depth!=null)throw new Exception("Unexpected range at startup");
+            if(!depth.Automatic || depth.High!=-336 || depth.Top>=depth.Bottom || small.Depth!=null)throw new Exception("Unexpected range at startup");
             Drag(rail,depth.Top,depth.Y(-284));
             Drag(rail,depth.Bottom,depth.Y(-407));
             if(Math.Abs(depth.High+284)>2 || Math.Abs(depth.Low+407)>2 || xmap.Center!=at || xmap.Route.Goal.HasValue)
@@ -116,7 +145,7 @@ class UiCheck {
             Drag(rail,header,header);
             int reset=depth.Bounds.Bottom-20;
             Drag(rail,reset,reset);
-            if(depth.Limited || depth.Collapsed || xmap.Route.Goal.HasValue)throw new Exception("Reset affected the route");
+            if(!depth.Automatic || depth.High!=-335 || depth.Collapsed || xmap.Route.Goal.HasValue)throw new Exception("Reset did not follow the floor");
             Console.WriteLine("Depth handles, interval drag, fine adjustment, zoom, collapse and reset OK");
             xmap.Player=p;
             xmap.Stack.Update(p.Point);
