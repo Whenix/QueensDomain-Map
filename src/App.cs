@@ -1,0 +1,469 @@
+using System;
+using System.IO;
+using System.Windows.Forms;
+using System.Linq;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Collections.Generic;
+using static QueensMap.MapArt;
+namespace QueensMap {
+using V=Vector3;
+static class App {
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [STAThread] static void Main(string[] args) {
+        SetProcessDPIAware();
+        Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+        using(var guard=new Mutex(true,"Local\\QueensMap.Explorer",out bool first)) {
+            if(!first){if(!args.Contains("--mod"))MessageBox.Show("地图正在运行。切回游戏按 M 查看大地图。","女王魔域");return;}
+            try {
+                string pak=Game.FindPak(args.FirstOrDefault());
+                if(pak==null) {
+                    using(var dialog=new OpenFileDialog{Title="选择女王魔域地图包",Filter="QueensDomain|QueensDomain-WindowsNoEditor.pak"}) {
+                        if(dialog.ShowDialog()!=DialogResult.OK)return; pak=dialog.FileName;
+                    }
+                }
+                var w=new World(pak);
+                using(var view=new Explorer(w)) {
+                    view.FormClosed+=(o,e)=>Application.ExitThread();
+                    view.Start();
+                    Application.Run();
+                }
+            }catch(Exception ex){MessageBox.Show("无法打开地图。\n"+ex.Message,"女王魔域地图",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+        }
+    }
+}
+
+sealed class Overlay:Form {
+    public readonly MapArt Art;
+    const int Radius=45;
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window,out Rectangle r);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window,ref Point origin);
+    protected override bool ShowWithoutActivation=>true;
+    protected override CreateParams CreateParams {
+        get{var p=base.CreateParams;p.ExStyle|=0x08000000|0x00080000|0x20|0x80;return p;}
+    }
+    public Overlay(MapArt art) {
+        Art=art;FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;
+        StartPosition=FormStartPosition.Manual; DoubleBuffered=true;TopMost=true;
+        Opacity=.999; BackColor=Sea;AutoScaleMode=AutoScaleMode.None;
+    }
+    public static Rectangle Viewport(IntPtr game) {
+        Point origin=Point.Empty;
+        if(game==IntPtr.Zero || !GetClientRect(game,out var r) || !ClientToScreen(game,ref origin))return Rectangle.Empty;
+        return new Rectangle(origin,r.Size);
+    }
+    public void UpdateView(IntPtr game,bool active,bool redraw) {
+        var rect=Viewport(game);
+        if(!active || !Art.Live || rect.Height<300) {if(Visible)Hide();return;}
+        int side=Math.Max(207,(int)(rect.Height*.22f)), margin=rect.Height/120;
+        var box=new Rectangle(rect.Right-side-margin,rect.Top+margin,side,side);
+        if(Bounds!=box) {
+            Bounds=box;
+            using(var path=new GraphicsPath()) {
+                path.AddEllipse(1,1,side-2,side-2);
+                var old=Region;Region=new Region(path);old?.Dispose();
+            }
+            redraw=true;
+        }
+        Art.Scale=side*.5f/Radius;
+        if (!Visible)Show();
+        if(redraw)Invalidate();
+    }
+    Bitmap buffer;
+    protected override void OnPaintBackground(PaintEventArgs e) {}
+    protected override void OnPaint(PaintEventArgs e) {
+        if(Art.Player==null || Width<1)return;
+        if(buffer==null || buffer.Width!=Width*2) {
+            buffer?.Dispose();buffer=new Bitmap(Width*2,Height*2);
+        }
+        using(var g=Graphics.FromImage(buffer)) {g.ScaleTransform(2,2);Art.Draw(g,ClientSize);}
+        e.Graphics.InterpolationMode=InterpolationMode.Bilinear;
+        e.Graphics.PixelOffsetMode=PixelOffsetMode.Half;
+        e.Graphics.DrawImage(buffer,ClientRectangle);
+    }
+    protected override void Dispose(bool disposing) {if(disposing)buffer?.Dispose();base.Dispose(disposing);}
+}
+
+sealed class Canvas:Control {
+    public readonly MapArt Art;
+    public Action<string> Hint;
+    public bool Follow=true;
+    bool held,moved;
+    Point origin;
+    V initial;
+    public Canvas(MapArt art){
+        Art=art;BackColor=Sea;DoubleBuffered=true;ResizeRedraw=true;Dock=DockStyle.Fill;Cursor=Cursors.Cross;
+    }
+    protected override void OnPaint(PaintEventArgs e) {
+        if(Art.Player!=null && ClientSize.Width>0 && ClientSize.Height>0)Art.Draw(e.Graphics,ClientSize);
+    }
+    public void Recenter(V position,float zoom,bool track) {
+        Follow=track;Art.Center=position;Art.FloorZ=position.Z;Art.Scale=zoom;
+        Invalidate();
+    }
+    protected override void OnMouseDown(MouseEventArgs e) {
+        Focus();origin=e.Location;held=e.Button==MouseButtons.Left;moved=false;initial=Art.Center;Capture=held;
+    }
+    protected override void OnMouseMove(MouseEventArgs e) {
+        if(held) {
+            int dx=e.X-origin.X,dy=e.Y-origin.Y;
+            if(Math.Abs(dx)+Math.Abs(dy)<4 && !moved)return;
+            moved=true; Follow=false;Cursor=Cursors.SizeAll;Art.Center=initial-new V(dx/Art.Scale,dy/Art.Scale,0);Invalidate();
+            return;
+        }
+        var m=Art.Hit(e.Location);
+        if(m==null)Hint(null);
+        else {
+            string state=m.Kind==Kind.Crystal || m.Kind==Kind.Gate ? m.Seen?"  ·  已到访":"  ·  未到访":"";
+            Hint($"{m.Title}{state}     高度 {m.Point.Z:F0} m     直线距离 {V.Distance(Art.Player.Point,m.Point):F0} m");
+        }
+    }
+    protected override void OnMouseLeave(EventArgs e)=>Hint(null);
+    protected override void OnMouseUp(MouseEventArgs e) {
+        Capture=false;held=false;Cursor=Cursors.Cross;
+        if(moved || Art.Player==null)return;
+        if(e.Button==MouseButtons.Left && Math.Abs(e.X-(Width-50))<31) {
+            var levels=Art.Stack.Levels;
+            for(int i=0;i<levels.Count;i++) {
+                if(Math.Abs(e.Y-Floors.Y(Height,false,levels.Count,i))>9)continue;
+                Art.FloorZ=levels[i];Art.ThisFloorOnly=true;Follow=false;Invalidate();return;
+            }
+        }
+        if(e.Button==MouseButtons.Right) Art.Route.Set(null);
+        else if(e.Button==MouseButtons.Left) {
+            var target=Art.Hit(e.Location)?.Point??Art.Route.Snap(Art.Position(e.Location),Art.Band);
+            if(ModifierKeys.HasFlag(Keys.Control))Art.Trail.Pin(target);
+            else {Art.Route.Set(target);Art.Route.Update(Art.Player.Point);}
+        }
+        Hint(null);Invalidate();
+    }
+    protected override void OnMouseWheel(MouseEventArgs e) {
+        var point=Art.Position(e.Location);
+        Art.Scale=Math.Min(50,Math.Max(.19f,Art.Scale*(float)Math.Pow(1.24,e.Delta/120.0)));
+        if(!Follow || !Art.Live)Art.Center+=point-Art.Position(e.Location);
+        Invalidate();
+    }
+}
+
+sealed class Explorer:Form {
+    [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]static extern bool RegisterHotKey(IntPtr h,int id,int flags,int key);
+    [DllImport("user32.dll")]static extern bool UnregisterHotKey(IntPtr h,int id);
+    [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr handle);
+    readonly Keys[] keys={Keys.M,Keys.L,Keys.P};
+    bool menu;
+    bool keysOn,anyFailed,alternateMapKey;
+    readonly Game game=new Game();
+    readonly Receiver receiver=new Receiver();
+    readonly World world;
+    readonly Trail trail;
+    readonly Route route;
+    readonly Canvas map;
+    readonly MapArt large,mini;
+    readonly Overlay overlay;
+    readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer{Interval=80};
+    readonly Label source,place,status,stats;
+    readonly ComboBox locations;
+    readonly Button layers;
+    readonly Color panel=Color.FromArgb(20,39,44);
+    int ticks;
+    float ground;
+    Progress save;
+    DateTime sessionStart;
+    bool tracking;
+    string trackWarning;
+    int missed;
+    string hover;
+    bool updateMini,updateLarge;
+    const int Rail=267;
+    public Explorer(World w,Trail history=null) {
+        world=w;
+        trail=history??new Trail();
+        route=new Route(w);large=new MapArt(w,trail,route,false);mini=new MapArt(w,trail,route,true){Stack=large.Stack};
+        overlay=new Overlay(mini);
+        Text="女王魔域   /   QueensMap";BackColor=Sea;ForeColor=White;
+        AutoScaleMode=AutoScaleMode.None;Font=new Font("Microsoft YaHei UI",14,FontStyle.Regular,GraphicsUnit.Pixel);
+        StartPosition=FormStartPosition.Manual;FormBorderStyle=FormBorderStyle.None;
+        ShowInTaskbar=false;TopMost=true;KeyPreview=true;Size=new Size(1260,790);
+        var bar=new Panel {Dock=DockStyle.Left,Width=Rail,BackColor=panel,AutoScroll=true};
+        var footer=new Panel{Dock=DockStyle.Bottom,Height=41,BackColor=Ink};
+        status=new Label{Dock=DockStyle.Fill,Padding=new Padding(15,0,6,0),AutoEllipsis=true,
+            TextAlign=ContentAlignment.MiddleLeft,ForeColor=Muted};
+        var credit=new Label{Name="Credit",Dock=DockStyle.Right,Width=120,Padding=new Padding(0,0,14,0),
+            Text="whenix制作\nby GPT-6.3 Astra",TextAlign=ContentAlignment.MiddleRight,
+            Font=new Font(Font.FontFamily,11,FontStyle.Regular,GraphicsUnit.Pixel),ForeColor=Color.FromArgb(115,125,129)};
+        footer.Controls.Add(status);footer.Controls.Add(credit);
+        map=new Canvas(large){Hint=s=>{hover=s;Message();}};
+        Controls.Add(map);Controls.Add(footer);Controls.Add(bar);
+        var section=bar;
+        Label LabelAt(string text,int y,int height,Color color,int size=14,bool bold=false){
+            var l=new Label{AutoSize=false,Text=text,Location=new Point(18,y),Size=new Size(Rail-34,height),
+                Font=new Font("Microsoft YaHei UI",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel),
+                TextAlign=ContentAlignment.MiddleLeft,ForeColor=color};
+            section.Controls.Add(l);return l;
+        }
+        Button Btn(string t,int x,int y,int width,Action action) {
+            var button=new Button {FlatStyle=FlatStyle.Flat,Text=t,Location=new Point(x,y),Size=new Size(width,36),
+                ForeColor=White,BackColor=Color.FromArgb(36,64,69),Cursor=Cursors.Hand,TabStop=false};
+            button.FlatAppearance.BorderSize=0;button.FlatAppearance.MouseOverBackColor=Color.FromArgb(52,89,92);
+            button.Click+=(o,e)=>{action();map.Invalidate();updateMini=true;Sync();};section.Controls.Add(button);return button;
+        }
+        LabelAt("女王魔域",16,38,White,24,true);
+        source=LabelAt("",57,26,Green,13);
+        place=LabelAt("",83,32,White,15,true);
+        stats=LabelAt("",114,26,Muted,13);
+        Btn("回到位置",19,151,110,()=>Home()); Btn("查看全图",138,151,110,All);
+        LabelAt("地标定位",202,24,Gold,13,true);
+        locations=new ComboBox {Location=new Point(20,231),Width=227,DropDownStyle=ComboBoxStyle.DropDownList,
+            DropDownWidth=330,FlatStyle=FlatStyle.Flat,BackColor=Ink,ForeColor=White};
+        var spots=world.Locations.Values.ToList();
+        locations.Items.Add("选择晶石碑或飞翼祭坛");
+        foreach(var m in spots)locations.Items.Add(m.Title);locations.SelectedIndex=0;
+        locations.SelectionChangeCommitted+=(o,e)=>{
+            if(locations.SelectedIndex<1)return;
+            var pt=spots[locations.SelectedIndex-1];map.Recenter(pt.Point,6,false);Sync();
+            locations.SelectedIndex=0;map.Focus();
+        };
+        bar.Controls.Add(locations);
+        layers=Btn("",19,273,229,Layer);
+        LabelAt("浅绿为本层，蓝色在下，黄褐在上",313,26,Muted,13);
+        var keep=new CheckBox{Name="KeepTrail",Text="开启足迹保留",Location=new Point(20,340),
+            Size=new Size(130,28),Checked=trail.Keep,ForeColor=White};
+        var duration=LabelAt("",343,23,Muted,12);
+        duration.SetBounds(152,343,95,23);
+        duration.Text=trail.Keep?"长期记录":"最近 10 秒";
+        keep.CheckedChanged+=(o,e)=>{
+            if(!trail.SetKeep(keep.Checked))trackWarning="足迹偏好无法保存，本次切换仍然有效。";
+            duration.Text=trail.Keep?"长期记录":"最近 10 秒";
+            map.Invalidate();updateMini=true;
+        };
+        keep.MouseEnter+=(o,e)=>map.Hint("关闭时只显示最近 10 秒的足迹。已保存的足迹和手动标记会保留。");
+        keep.MouseLeave+=(o,e)=>map.Hint(null);
+        bar.Controls.Add(keep);
+        var filters=new Panel{Name="LootFilters",Location=new Point(0,418),Size=new Size(Rail-18,124),Visible=false};
+        var actions=new Panel{Location=filters.Location,Size=new Size(Rail-18,262)};
+        bar.Controls.AddRange(new Control[]{filters,actions});
+        var chests=new CheckBox{Location=new Point(20,0),Size=new Size(227,28),Text="显示剩余宝箱和暗格",ForeColor=White};
+        chests.CheckedChanged+=(o,e)=>{large.Loot=mini.Loot=chests.Checked;map.Invalidate();updateMini=true;};
+        filters.Controls.Add(chests);
+        const string openLoot="开启 NPC 和物品提示";
+        Button toggle=null;
+        toggle=Btn(openLoot,19,375,229,ToggleLoot);
+        toggle.Name="ToggleLoot";
+        void ToggleLoot() {
+            bool show=!filters.Visible;
+            if(show) {
+                using(var prompt=new LootPrompt())
+                    if(prompt.ShowDialog(this)!=DialogResult.OK)return;
+            }
+            bar.SuspendLayout();
+            toggle.Text=show?"关闭 NPC 和物品提示":openLoot;
+            chests.Checked=show;
+            large.Items=mini.Items=ItemGroup.None;
+            filters.Visible=show;
+            actions.Top=show?filters.Bottom:filters.Top;
+            bar.ResumeLayout();
+            map.Hint(null);
+        }
+        section=filters;
+        LabelAt("NPC 和散落物品   ·   可多选",33,25,Gold,13,true);
+        int left=19;
+        foreach(var (group,label,name) in ItemIcons.Choices) {
+            var chip=Btn("",left,63,31,()=>{
+                large.Items=mini.Items=large.Items^group;
+                hover=null;Message();bar.Invalidate(true);
+            });
+            left+=33;chip.Height=52;chip.AccessibleName=name;
+            chip.Paint+=(o,e)=>{
+                bool on=(large.Items&group)==group;
+                var color=on?ItemIcons.ColorOf(group):Muted;
+                if(on) {
+                    e.Graphics.Clear(Color.FromArgb(46,79,84));
+                    using(var b=new SolidBrush(color))e.Graphics.FillRectangle(b,0,50,31,2);
+                }
+                ItemIcons.Draw(e.Graphics,group,15.5f,15,23,color);
+                MapArt.Text(e.Graphics,label,15.5f,37,on?White:Muted,MapArt.Tiny);
+            };
+            chip.MouseEnter+=(o,e)=>map.Hint(group==ItemGroup.Npc?"显示 NPC 可能出现的位置，实际是否在场取决于剧情。":name+"   ·   点击显示或隐藏，可同时选择多类。");
+            chip.MouseLeave+=(o,e)=>map.Hint(null);
+        }
+        section=actions;
+        LabelAt("地图操作",0,25,Gold,13,true);
+        Btn("收起地图    M",19,30,229,()=>Fold(true));
+        Btn("在脚下标记或取消   Alt + P",19,75,229,()=>trail.Pin(large.Player.Point));
+        LabelAt("滚轮缩放，按住左键拖动\n左键找路，右键清除路线\nCtrl + 左键添加或移除标记",124,70,Muted,13);
+        LabelAt("◆  晶石碑     ◉  飞翼祭坛\n实心为已到访，亮绿线为足迹",208,54,Green,13);
+        Sync();
+        large.Player=mini.Player=new Pose(3871,-1723,145,0);
+        ground=large.Player.Point.Z-.9f;
+        Home();
+        timer.Tick+=(o,e)=>Tick();
+        KeyDown+=(o,e)=>{if(e.KeyCode==Keys.Escape){e.SuppressKeyPress=true;Fold(true);}};
+        FormClosed+=(o,e)=>{timer.Stop();KeysActive(false);overlay.Close();trail.Save();};
+    }
+    public void Start() {var window=Handle;receiver.Start();timer.Start();Tick();}
+    void Fold(bool focus) {
+        Hide();updateMini=true;
+        if(focus && game.Window!=IntPtr.Zero)SetForegroundWindow(game.Window);
+    }
+    void Expand() {
+        if(Visible){Fold(true);return;}
+        if(game.Window==IntPtr.Zero || !large.Live || menu)return;
+        var area=Overlay.Viewport(game.Window);
+        if(area.Height<300)return;
+        area.Inflate(-area.Width/24,-area.Height/24);
+        overlay.Hide();Bounds=area;
+        if(map.Follow)Home();
+        Show();SetForegroundWindow(Handle);Activate();map.Focus();
+    }
+    void BeginTrack(V start) {
+        sessionStart=DateTime.UtcNow;save=null;
+        string legacy=null;
+        try {
+            var files=Progress.Files().ToList();
+            save=Progress.Match(start,files);
+            if(save!=null)legacy=LegacySlot(save,files);
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+        tracking=trail.Load(save?.Slot??"Pending-"+Guid.NewGuid().ToString("N"),legacy);
+        trackWarning=tracking?null:"无法读取或保存足迹，已暂停记录。请检查本地记录文件。";
+        (save??new Progress()).Apply(world);
+        route.Set(null);map.Follow=true;
+        Stats();
+    }
+    void Stats() {
+        stats.Text=save==null?"待首次保存   ·   单独记录足迹":$"晶石碑   {Count(Kind.Crystal)}       祭坛   {Count(Kind.Gate)}";
+    }
+    static string LegacySlot(Progress next,List<FileInfo> files) {
+        if(files.Any(f=>!string.Equals(f.DirectoryName,Path.GetDirectoryName(next.Filename),StringComparison.OrdinalIgnoreCase)))return null;
+        return next.Slot.Split('-').Last();
+    }
+    void RefreshSave(V position) {
+        try {
+            var files=Progress.Files().ToList();
+            var recent=files.Where(f=>f.LastWriteTimeUtc>=sessionStart);
+            Progress next;
+            if(save!=null) {
+                var f=recent.FirstOrDefault(x=>Progress.SlotOf(x)==save.Slot);
+                if(f==null || (save.Filename==f.FullName && save.Modified==f.LastWriteTimeUtc))return;
+                next=Progress.Load(f);
+            } else {
+                next=Progress.Match(position,recent);
+                if(next==null)return;
+            }
+            if(!trail.Bind(next.Slot,LegacySlot(next,files))) {
+                trackWarning="足迹合并失败，暂存记录已保留。";return;
+            }
+            trackWarning=null;next.Apply(world);save=next;Stats();
+            map.Invalidate();updateMini=true;
+        } catch(Exception e) when(e is IOException || e is InvalidDataException || e is ArgumentException || e is UnauthorizedAccessException) {}
+    }
+    string Count(Kind k)=>world.Marks.Count(m=>m.Kind==k && m.Seen)+" / "+world.Marks.Count(m=>m.Kind==k);
+    void Home() {
+        large.ThisFloorOnly=mini.ThisFloorOnly;
+        map.Recenter(large.Player.Point,5.25f,true);large.FloorZ=ground;Sync();
+    }
+    void All(){
+        map.Recenter(new V(108,270,large.FloorZ),Math.Min((map.Width-24)/1350f,(map.Height-24)/1320f),false);
+    }
+    void Layer(){large.ThisFloorOnly=mini.ThisFloorOnly=!large.ThisFloorOnly;hover=null;Message();}
+    void Sync() {
+        layers.Text=(large.ThisFloorOnly?"查看本层":"自动分层")+"   ·   Alt + L";
+    }
+    void Message(){
+        status.Text=trackWarning??hover??(route.Goal.HasValue?route.Status:alternateMapKey?"M 被占用，请用 Alt + M 展开或收起地图。":anyFailed?"部分快捷键被占用，可使用侧栏按钮":
+             "拖动查看周围道路，点击目的地找路。路径仅供参考，部分跳台和升降机没有连线。");
+    }
+    void KeysActive(bool active) {
+        if(active==keysOn)return;keysOn=active;anyFailed=false;alternateMapKey=false;
+        for(int i=0;i<keys.Length;i++) {
+            if(!active){UnregisterHotKey(Handle,i+1);continue;}
+            if(RegisterHotKey(Handle,i+1,i==0?0x4000:0x4001,(int)keys[i]))continue;
+            anyFailed=true;
+            if(i==0)alternateMapKey=RegisterHotKey(Handle,1,0x4001,(int)Keys.M);
+        }
+    }
+    protected override void WndProc(ref Message msg) {
+        if(msg.Msg==0x312 && msg.WParam.ToInt32()>0 && msg.WParam.ToInt32()<=keys.Length){
+            var active=GetForegroundWindow();
+            if(active!=Handle && active!=game.Window)return;
+            if(!large.Live && keys[msg.WParam.ToInt32()-1]!=Keys.M)return;
+            switch(keys[msg.WParam.ToInt32()-1]) {
+                case Keys.M:Expand();break;
+                case Keys.L:Layer();break;
+                case Keys.P:trail.Pin(large.Player.Point);break;
+            }
+            updateMini=true;Sync();map.Invalidate();return;
+        }
+        base.WndProc(ref msg);
+    }
+    void Tick() {
+        if(ticks%15==0){game.Refresh();receiver.GamePid=game.Process?.Id??0;}
+        if(game.Process==null && ticks>=30){Close();return;}
+        IntPtr active=GetForegroundWindow();
+        bool onGame=active!=IntPtr.Zero && active==game.Window;
+        if(Visible && !onGame && active!=Handle && active!=IntPtr.Zero && !locations.DroppedDown &&
+           !(Control.FromHandle(active) is LootPrompt)) Fold(false);
+        Pose live=game.Window!=IntPtr.Zero?receiver.Read():null;
+        if(live!=null){
+            missed=0;
+            if(!tracking && (trackWarning==null || ticks%40==0))BeginTrack(live.Point);
+            if(tracking && ticks%40==0) {
+                RefreshSave(live.Point);
+                if(!trail.Save())trackWarning="无法写入足迹，记录暂时保留在内存中。";
+            }
+        }
+        else if(++missed>45 && tracking && !Visible){RefreshSave(large.Player.Point);trail.Save();tracking=false;}
+        if(onGame && !Visible)menu=live==null || (live.Menu && !Hud.InPlay(game.Window));
+        KeysActive((onGame && live!=null && !menu) || (Visible && active==Handle));
+        Pose p=live??large.Player;
+        bool changed=large.Live!=(live!=null) || p.Point!=large.Player.Point || p.Yaw!=large.Player.Yaw;
+        int now=Environment.TickCount;
+        bool fading=trail.Expire(now);
+        if(fading)updateLarge=true;
+        if(live==null || menu || Visible)trail.Break();else if(tracking)trail.Add(p.Point,now);
+        large.Live=mini.Live=live!=null;
+        large.Player=mini.Player=p;
+        changed|=large.Stack.Update(world,p.Point);
+        if(changed || ticks==0 || updateMini) {
+            ground=large.Stack.Height;
+            mini.Center=p.Point;mini.FloorZ=ground;
+            if(map.Follow){large.Center=p.Point;large.FloorZ=ground;}
+            route.Update(p.Point);
+            updateLarge=true;
+        }
+        if(updateLarge && (ticks%3==0 || !large.Live || updateMini)) {
+            if(Visible)map.Invalidate();
+            updateLarge=false;
+        }
+        if(ticks%6==0) {
+            source.Text=large.Live?"●   实时定位     "+ground.ToString("F0")+" m":"定位中断   ·   上次位置";
+            source.ForeColor=large.Live?Green:Gold;
+            var m=world.Locations.Values.OrderBy(a=>V.DistanceSquared(a.Point,p.Point)).First();
+            place.Text=large.Live || save!=null ? world.AreaAt(p.Point)+"   ·   近 "+m.Name:"等待角色进入地图";
+            if(!large.Live && game.Window!=IntPtr.Zero && hover==null && !route.Goal.HasValue)
+               status.Text="等待实时坐标。进入游戏后小地图会自动出现，若未出现请检查 UE4SS 是否已加载 QueensMap。";
+            else Message();
+            Sync();
+        }
+        overlay.UpdateView(game.Window,onGame && !menu && !Visible,changed||updateMini||fading);
+        Report(onGame,live);
+        updateMini=false;ticks++;
+    }
+    string previous;
+    void Report(bool gameFocused,Pose player) {
+        string state=$"connected={player!=null} gameFocus={gameFocused} paused={player?.Menu==true} mini={overlay.Visible} map={Visible} keyConflict={anyFailed}";
+        if(state==previous)return;
+        try {
+            string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"QueensMap");
+            Directory.CreateDirectory(dir);
+            string path=Path.Combine(dir,"status.log");
+            using(var log=new StreamWriter(path,previous!=null && new FileInfo(path).Exists && new FileInfo(path).Length<65536))
+                log.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff")+" "+state);
+        } catch(IOException){}catch(UnauthorizedAccessException){}
+        previous=state;
+    }
+}
+}

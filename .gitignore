@@ -1,0 +1,16 @@
+*.exe
+*.dll
+*.zip
+*.tmp
+*.log
+*.track
+*.bak
+*.sav
+*.pak
+*.pdb
+*.enabled
+test/*.png
+.cache/
+bin/
+obj/
+.vs/

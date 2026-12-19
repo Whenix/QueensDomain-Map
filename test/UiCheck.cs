@@ -1,0 +1,149 @@
+using System;
+using System.IO;
+using System.Numerics;
+using System.Linq;
+using System.Reflection;
+using System.Drawing;
+using System.Windows.Forms;
+using QueensMap;
+class UiCheck {
+   [STAThread] static void Main(string[] args) {
+     try {
+        App.SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+        var w=new World(Game.FindPak(args.FirstOrDefault()));
+        var p=new Pose(460,400,155,153);
+        var fixture=Path.Combine(Path.GetTempPath(),"QueensMapUI-"+Guid.NewGuid().ToString("N"));
+        var m=new Explorer(w,new Trail(fixture));
+        var r=new Route(w);
+        var t=new Trail();
+        var xmap=typeof(Explorer).GetField("large",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(m) as MapArt;
+        xmap.Trail.Samples.AddRange(t.Samples); xmap.Player=p;xmap.Live=true;xmap.Center=p.Point;xmap.FloorZ=p.Point.Z-.9f;
+        xmap.Stack.Update(w,p.Point);
+        object Field(string key)=>typeof(Explorer).GetField(key,BindingFlags.NonPublic|BindingFlags.Instance).GetValue(m);
+        void Call(string method,params object[] values)=>typeof(Explorer).GetMethod(method,BindingFlags.NonPublic|BindingFlags.Instance).Invoke(m,values);
+        var area=new Form{FormBorderStyle=FormBorderStyle.None,Size=new Size(1500,920),Opacity=0};
+        ((Game)Field("game")).Window=area.Handle;
+        m.Opacity=0;Call("Expand");Application.DoEvents();
+        if(!m.Visible || m.FormBorderStyle!=FormBorderStyle.None || m.ShowInTaskbar)throw new Exception("Map is not in game bounds");
+        var canvas=(Canvas)Field("map");
+        void Mouse(string method,int x,int y,int delta=0)=>typeof(Canvas).GetMethod(method,BindingFlags.NonPublic|BindingFlags.Instance).Invoke(canvas,new object[]{new MouseEventArgs(MouseButtons.Left,1,x,y,delta)});
+        Vtest();
+        void Vtest(){
+            var old=xmap.Center;var scale=xmap.Scale;
+            Mouse("OnMouseDown",200,100);Mouse("OnMouseMove",340,190);Mouse("OnMouseUp",340,190);
+            if(xmap.Center==old || canvas.Follow)throw new Exception("Pan failed");
+            var floor=xmap.FloorZ;
+            Mouse("OnMouseWheel",250,300,120);
+            if(xmap.Scale<=scale || xmap.FloorZ!=floor)throw new Exception("Wheel must only zoom");
+            Call("Home");
+            var small=(MapArt)Field("mini");
+            var layer=(Button)Field("layers");
+            layer.PerformClick();
+            if(!xmap.ThisFloorOnly || !small.ThisFloorOnly || !layer.Text.StartsWith("查看本层"))throw new Exception("Layer button failed");
+            float height=xmap.FloorZ;
+            Call("All");
+            if(!xmap.ThisFloorOnly || xmap.FloorZ!=height)throw new Exception("Overview changed layers");
+            layer.PerformClick();
+            if(xmap.ThisFloorOnly || small.ThisFloorOnly || !layer.Text.StartsWith("自动分层"))throw new Exception("Two-mode cycle failed");
+            Call("Home");
+            if(!canvas.Follow)throw new Exception("Home failed");
+            var panel=m.Controls.OfType<Panel>().Single(c=>c.Dock==DockStyle.Left);
+            var keep=(CheckBox)panel.Controls["KeepTrail"];
+            if(keep.Checked || !keep.Visible)throw new Exception("Unexpected retention default");
+            keep.Checked=true;
+            if(!xmap.Trail.Keep || !small.Trail.Keep)throw new Exception("Retention did not sync");
+            keep.Checked=false;
+            if(xmap.Trail.Keep || small.Trail.Keep)throw new Exception("Temporary mode did not sync");
+            Directory.Delete(fixture);
+            var toggle=(Button)panel.Controls["ToggleLoot"];
+            var filters=panel.Controls["LootFilters"];
+            var chips=filters.Controls.OfType<Button>().ToList();
+            var chests=filters.Controls.OfType<CheckBox>().Single();
+            void Off(){
+                if(filters.Visible || chests.Checked || xmap.Loot || small.Loot || xmap.Items!=0 || small.Items!=0)
+                    throw new Exception("Loot visible before both confirmations");
+            }
+            void Prompt(int confirmations){
+                Exception failure=null;
+                using(var driver=new Timer{Interval=60}){
+                    int step=0;
+                    driver.Tick+=(o,e)=>{
+                        var dialog=Application.OpenForms.OfType<LootPrompt>().Single();
+                        try {
+                            Off();
+                            var message=dialog.Controls.OfType<Label>().Single(l=>l.AccessibleName!=null);
+                            var next=dialog.Controls.OfType<Button>().Single(b=>b!=dialog.CancelButton);
+                            if(!next.Enabled)return;
+                            if(step==0 && !message.AccessibleName.Contains("体验到尤里卡时刻"))throw new Exception("Missing warning");
+                            if(step==1 && (!message.AccessibleName.Contains("二周目") || next.Text!="确认开启"))throw new Exception("Missing second warning");
+                            if(confirmations==2)using(var b=new Bitmap(dialog.Width,dialog.Height)){
+                                dialog.DrawToBitmap(b,dialog.ClientRectangle);b.Save($"test/warning-{step+1}.png");
+                            }
+                            if(step==confirmations){dialog.CancelButton.PerformClick();return;}
+                            next.PerformClick();step++;
+                            if(step==1 && next.Enabled)throw new Exception("Double-click could skip confirmation");
+                        } catch(Exception ex){failure=ex;dialog.DialogResult=DialogResult.Cancel;}
+                    };
+                    driver.Start();toggle.PerformClick();
+                }
+                if(failure!=null)throw failure;
+            }
+            Off();
+            ((Label)Field("source")).Text="●  定位预览";
+            ((Label)Field("place")).Text=w.AreaAt(p.Point);
+            Call("Message");
+            using(var preview=new Bitmap(m.Width,m.Height)) {
+                m.DrawToBitmap(preview,m.ClientRectangle);preview.Save("test/default.png");
+            }
+            Prompt(0);Off();Prompt(1);Off();Prompt(2);
+            if(!filters.Visible || chips.Count!=7 || !chests.Checked || !xmap.Loot || !small.Loot)throw new Exception("Loot did not unlock");
+            void Choose(string name)=>chips.Single(b=>b.AccessibleName==name).PerformClick();
+            Choose("饰品");Choose("关键道具");
+            if(xmap.Items!=(ItemGroup.Key|ItemGroup.Accessory) || small.Items!=xmap.Items)throw new Exception("Multiple groups failed");
+            Choose("NPC");
+            if(xmap.Items!=(ItemGroup.Key|ItemGroup.Accessory|ItemGroup.Npc) || small.Items!=xmap.Items)throw new Exception("NPC toggle changed item selection");
+            Choose("饰品");Choose("关键道具");chests.Checked=false;
+            if(xmap.Loot || small.Loot || small.Items!=ItemGroup.Npc)throw new Exception("Independent filters failed");
+            toggle.PerformClick();Off();Prompt(2);
+            if(xmap.Items!=ItemGroup.None || small.Items!=ItemGroup.None)throw new Exception("Items restored after closing");
+            Choose("NPC");Choose("关键道具");Choose("武器");Choose("消耗品");
+            xmap.Scale=9;
+        }
+        var source=(Label)Field("source");source.Text="●  定位预览";
+        var pos=(Label)Field("place");pos.Text=w.AreaAt(p.Point);
+        Call("Message");
+        var credit=m.Controls.Find("Credit",true).Single();
+        var status=(Label)Field("status");
+        int originalWidth=m.Width;
+        foreach(int width in new[]{800,1920,originalWidth}){
+            m.Width=width;
+            if(credit.Text!="whenix制作\nby GPT-6.3 Astra" || credit.Left<status.Right ||
+               credit.Right!=credit.Parent.ClientSize.Width || credit.Parent.Bottom!=m.ClientSize.Height ||
+               credit.GetPreferredSize(Size.Empty).Height>credit.Height)
+                throw new Exception("Map credit layout");
+        }
+        using(var b=new Bitmap(m.Width,m.Height)) {
+            m.DrawToBitmap(b,new Rectangle(0,0,b.Width,b.Height));b.Save("test/full.png");
+        }
+        var a1=new MapArt(w,t,r,true){Live=true,Player=p,Center=p.Point,FloorZ=p.Point.Z-.9f,Scale=4};
+        a1.Stack.Update(w,p.Point);
+        using(var b=new Bitmap(360,360))
+        using(var g=Graphics.FromImage(b)) {
+           a1.Draw(g,b.Size);
+           using(var bmp=new Bitmap(360,360))
+           using(var gfx=Graphics.FromImage(bmp))
+           using(var circle=new System.Drawing.Drawing2D.GraphicsPath()){
+             circle.AddEllipse(0,0,359,359);gfx.SetClip(circle);gfx.DrawImageUnscaled(b,0,0);bmp.Save("test/round.png");
+           }
+        }
+        Call("Fold",false); if(m.Visible)throw new Exception("Fold failed");
+        var ov=new Overlay(a1){Opacity=0};
+        ov.UpdateView(area.Handle,true,true);
+        Console.WriteLine("visible="+ov.Visible+" bounds "+ov.Bounds);
+        Console.WriteLine("flags "+GetWindowLong(ov.Handle,-20).ToString("X"));
+        if(!ov.Visible || (GetWindowLong(ov.Handle,-20)&0x08000020)!=0x08000020)throw new Exception("Mouse pickup");
+        ov.UpdateView(area.Handle,false,true);Console.WriteLine("hidden="+!ov.Visible);ov.Close();m.Dispose();area.Dispose();
+     } catch(Exception e) { Console.WriteLine(e.Message+" "+e.StackTrace);Environment.ExitCode=1; }
+   }
+   [System.Runtime.InteropServices.DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h,int index);
+}

@@ -1,0 +1,91 @@
+local loaded, UEHelpers = pcall(require, "UEHelpers")
+if not loaded then
+    print("[QueensMap] Cannot load UEHelpers. Check UE4SS Mods/shared/UEHelpers.\n")
+    return
+end
+local retry = 0
+
+local function startViewer()
+    local source = debug and debug.getinfo(1, "S").source or ""
+    local folder = source:match("^@(.+)[/\\][Ss]cripts[/\\]main%.lua$")
+    if not folder and IterateGameDirectories then
+        folder = IterateGameDirectories().Game.Binaries.Win64.__absolute_path .. "\\ue4ss\\Mods\\QueensMap"
+    end
+    if not folder or folder:find('[%%!"\r\n]') then return false end
+    local viewer = folder .. "\\QueensMap.exe"
+    local file = io.open(viewer, "rb")
+    if not file then return false end
+    file:close()
+    return os.execute('start "" /b "' .. viewer .. '" --mod')
+end
+
+local ok, started = pcall(startViewer)
+if not ok or not started then
+    print("[QueensMap] Start QueensMap.exe in the mod folder to display the map.\n")
+end
+
+local connected, menuError = false, false
+
+local function menuOpen(pc, pawn)
+    local statics = UEHelpers.GetGameplayStatics()
+    if statics:IsGamePaused(pc) or statics:GetGlobalTimeDilation(pc) < 0.02 then return true end
+    local current = pawn.CurrentGameMenu
+    return current and current:IsValid() and current.IsOpen == true
+end
+
+local function sample()
+    if os.time() < retry then return end
+    local pc = UEHelpers:GetPlayerController()
+    if not pc or not pc:IsValid() then return end
+    local pawn = pc.Pawn
+    if not pawn or not pawn:IsValid() then return end
+    local p = pawn:K2_GetActorLocation()
+    local r = pc:GetControlRotation()
+    if p.X == 0 and p.Y == 0 and p.Z == 0 then return end
+    local valid, shown = pcall(menuOpen, pc, pawn)
+    if not valid and not menuError then
+        print("[QueensMap] Menu check: " .. tostring(shown) .. "\n")
+        menuError = true
+    end
+    local packet = string.pack("<ffffB", p.X, p.Y, p.Z, r.Yaw, valid and shown and 1 or 0)
+    -- One 17-byte sample per connection. Drop the sample if the viewer is busy.
+    local channel = io.open([[\\.\pipe\QueensMap_Position_v2]], "r+b")
+    if not channel then
+        if not connected then retry = os.time() + 1 end
+        connected = false
+        return
+    end
+    local sent = channel:write(packet)
+    if not channel:close() or not sent then
+        connected = false
+    elseif not connected then
+        print("[QueensMap] Player and map connected.\n")
+        connected = true
+    end
+end
+
+local reported = false
+local function tick()
+    local ok, err = pcall(sample)
+    if not ok and not reported then
+        print("[QueensMap] " .. tostring(err) .. "\n")
+        reported = true
+    end
+end
+
+if LoopInGameThreadWithDelay then
+    LoopInGameThreadWithDelay(80, tick)
+else
+    local busy = false
+    LoopAsync(80, function()
+        if not busy then
+            busy = true
+            ExecuteInGameThread(function()
+                busy = false
+                tick()
+            end)
+        end
+        return false
+    end)
+end
+print("[QueensMap] Ready. M opens the world map.\n")
