@@ -37,49 +37,92 @@ end
 -- Return a bounded, complete set of flags so loading an older save can restore markers.
 local folder = os.getenv("LOCALAPPDATA")
 local watchPath = folder and (folder .. [[\QueensMap\loot-watch.bin]])
-local watch, session, length, previousCount, lastPayload, lastMatched
+local watch, session, length, previousCount, lastMatched
 local cooldown, refresh, warned = 0, 0, false
--- The game's ActiveSaveGetter blueprint calls the save utility with its current world.
--- The first GameInstance can belong to a secondary render world.
-local function activeSave(pawn)
-    local utils = StaticFindObject("/Script/QueensDomain.Default__FS_SaveGameUtils")
-    if utils and utils:IsValid() then
-        local ok, save = pcall(function() return utils:GetActiveBaseSave(pawn) end)
-        if ok and save and save:IsValid() then return save end
-    end
+local generation, lastKey, lastSlot = 0, nil, nil
+local utils
+
+-- Resolve the player's world, not the first GameInstance (which may be a render world).
+local function gameInstance(pawn)
     local instance = UEHelpers.GetGameplayStatics():GetGameInstance(pawn)
-    if instance and instance:IsValid() then
-        local save = instance.BaseActiveSave
-        if save and save:IsValid() then return save end
-        local ok, current = pcall(function() return instance:GetActiveBaseSave() end)
-        if ok and current and current:IsValid() then return current end
-    end
-    error("No save for current player world")
+    if instance and instance:IsValid() then return instance end
 end
 
-local function lootStatus(pawn)
+local function fromUtility(pawn)
+    if not utils or not utils:IsValid() then
+        utils = StaticFindObject and StaticFindObject("/Script/QueensDomain.Default__FS_SaveGameUtils")
+    end
+    if utils and utils:IsValid() then return utils:GetActiveBaseSave(pawn) end
+end
+
+local function activeSave(pawn, instance)
+    local found, current = pcall(fromUtility, pawn)
+    if found and current and current:IsValid() then return current end
+    if instance then
+        local ok, save = pcall(function() return instance.BaseActiveSave end)
+        if ok and save and save:IsValid() then return save end
+        local found, current = pcall(function() return instance:GetActiveBaseSave() end)
+        if found and current and current:IsValid() then return current end
+    end
+end
+
+-- FS_GameInstance uses this index when generating a save filename. Only the index and
+-- a local generation counter go over the pipe. Never transmit an object address.
+local function slotIndex(instance)
+    local slot = instance:GetActiveSaveSlotIndex()
+    if type(slot) == "number" and slot >= 0 and slot <= 9999 then return math.tointeger(slot) end
+end
+
+local function identity(pawn)
+    local ok, instance = pcall(gameInstance, pawn)
+    if not ok then instance = nil end
+    local found, save = pcall(activeSave, pawn, instance)
+    if not found then save = nil end
+    local key, slot = nil, -2
+    if save then
+        local known, index = pcall(slotIndex, instance)
+        slot = known and index or -1
+        local valid, address = pcall(function() return save:GetAddress() end)
+        if valid and type(address) == "number" and address ~= 0 then
+            key = address
+        else
+            local named, name = pcall(function() return save:GetFullName() end)
+            if named and type(name) == "string" then key = name end
+        end
+    end
+    if slot ~= lastSlot or key ~= lastKey then
+        -- A new character can receive its slot later. Keep the provisional session
+        -- only when the same valid save object is still active.
+        local resolved = lastSlot == -1 and slot >= 0 and type(key) == "number" and key == lastKey
+        if not resolved then generation = generation % 0xffffffff + 1 end
+        lastKey, lastSlot = key, slot
+        previousCount, lastMatched, refresh, cooldown = nil, nil, 0, 0
+    end
+    return save, slot
+end
+
+local function lootStatus(save)
     local f = io.open(watchPath, "rb")
     if not f then
-        session, watch, lastPayload = nil, nil, nil
+        session, watch, cooldown = nil, nil, 23
         return
     end
     local tag = f:read(16)
     if tag ~= session and tag and #tag == 16 then
         local data = f:read(3056 * 16 + 1)
-        if data and #data % 16 == 0 then
+        if data and #data > 0 and #data % 16 == 0 then
             session, watch, length = tag, {}, #data // 16
             for i = 1, length do watch[data:sub(16*i-15,16*i)] = i end
-            previousCount, lastPayload, lastMatched, warned = nil, nil, nil, false
+            previousCount, lastMatched, warned = nil, nil, false
         end
     end
     f:close()
     if not session or tag ~= session then return end
-    local save = activeSave(pawn)
     local states = save.SavableActorStates
     local count = #states
-    if count == previousCount and refresh > 0 then
+    if lastKey and count == previousCount and refresh > 0 then
         refresh = refresh - 1
-        return lastPayload
+        return
     end
     local flags, matched = {}, 0
     for i = 1, length do flags[i] = "\0" end
@@ -87,18 +130,21 @@ local function lootStatus(pawn)
         local id = key:get()
         local index = watch[string.pack("<I4I4I4I4", id.A & 0xffffffff, id.B & 0xffffffff,
             id.C & 0xffffffff, id.D & 0xffffffff)]
-        if index and value:get() ~= 0 then
-            flags[index] = "\1"
-            matched = matched + 1
+        if index then
+            local status = value:get()
+            if type(status) ~= "number" then error("Unknown actor state format") end
+            if status ~= 0 then
+                flags[index] = "\1"
+                matched = matched + 1
+            end
         end
     end)
     if lastMatched ~= matched then
         print(string.format("[QueensMap] Live loot ready (%d collected).\n", matched))
         lastMatched = matched
     end
-    previousCount, refresh = count, 3
-    lastPayload = session .. table.concat(flags)
-    return lastPayload
+    previousCount, refresh = count, 2
+    return session .. table.concat(flags)
 end
 
 local function sample()
@@ -115,10 +161,11 @@ local function sample()
         print("[QueensMap] Menu check: " .. tostring(shown) .. "\n")
         menuError = true
     end
+    local save, slot = identity(pawn)
     local loot
-    if watchPath and cooldown <= 0 then
+    if save and watchPath and cooldown <= 0 then
         cooldown = 5
-        local ok, result = pcall(lootStatus, pawn)
+        local ok, result = pcall(lootStatus, save)
         if ok then loot = result
         elseif not warned then
             print("[QueensMap] Live loot unavailable: " .. tostring(result) .. "\n")
@@ -127,8 +174,8 @@ local function sample()
     else
         cooldown = cooldown - 1
     end
-    local flags = (valid and shown and 1 or 0) + (loot and 2 or 0)
-    local packet = string.pack("<ffffB", p.X, p.Y, p.Z, r.Yaw, flags)
+    local flags = 4 + (valid and shown and 1 or 0) + (loot and 2 or 0)
+    local packet = string.pack("<ffffBI4i4", p.X, p.Y, p.Z, r.Yaw, flags, generation, slot)
     if loot then packet = packet .. string.pack("<s2", loot) end
     -- One sample per connection, always smaller than the viewer's pipe buffer.
     local channel = io.open([[\\.\pipe\QueensMap_Position_v2]], "r+b")
@@ -170,4 +217,4 @@ else
         return false
     end)
 end
-print("[QueensMap] 1.3.0 ready. M opens the world map.\n")
+print("[QueensMap] 1.3.1 ready. M opens the world map.\n")

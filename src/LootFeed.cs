@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Collections.Generic;
 
 namespace QueensMap {
 sealed class LootPreferences {
@@ -31,17 +32,16 @@ sealed class LootPreferences {
 sealed class LootFeed : IDisposable {
     readonly string path;
     readonly World world;
-    Landmark[][] marks;
-    byte[] session,last;
+    public IReadOnlyDictionary<string,int> Indices {get;private set;}
+    byte[] session;
     public const int MaxBytes=3072;
-    public bool Connected=>last!=null;
     public LootFeed(World world,string directory) {
         this.world=world;
         path=Path.Combine(directory,"loot-watch.bin");
     }
     public bool Enable() {
         var ids=world.Marks.Where(m=>m.IsLoot).SelectMany(m=>m.Contents==null?
-            new[]{m}.AsEnumerable():m.Contents.Concat(new[]{m})).Where(m=>m.Id!=null).GroupBy(m=>m.Id).ToArray();
+            new[]{m}.AsEnumerable():m.Contents.Concat(new[]{m})).Where(m=>m.Id!=null).Select(m=>m.Id).Distinct().ToArray();
         if(ids.Length==0 || ids.Length+16>MaxBytes)return false;
         var nonce=Guid.NewGuid().ToByteArray();
         try {
@@ -49,28 +49,22 @@ sealed class LootFeed : IDisposable {
             using(var output=new BinaryWriter(new FileStream(path,FileMode.Create,FileAccess.Write,FileShare.None))) {
                 output.Write(nonce);
                 // Id is the raw 16 bytes from the package in BitConverter order.
-                foreach(var id in ids)foreach(var hex in id.Key.Split('-'))output.Write(Convert.ToByte(hex,16));
+                foreach(var id in ids)foreach(var hex in id.Split('-'))output.Write(Convert.ToByte(hex,16));
             }
-            marks=ids.Select(g=>g.ToArray()).ToArray();
-            session=nonce;last=null;
+            var indices=new Dictionary<string,int>(ids.Length);
+            for(int i=0;i<ids.Length;i++)indices.Add(ids[i],16+i);
+            Indices=indices;session=nonce;
             return true;
         } catch(Exception e) when(e is IOException || e is UnauthorizedAccessException){return false;}
     }
-    public bool Apply(byte[] packet) {
-        if(session==null || packet==null || packet==last || packet.Length!=16+marks.Length)return false;
+    public bool Valid(byte[] packet) {
+        if(session==null || packet==null || packet.Length!=16+Indices.Count)return false;
         for(int i=0;i<16;i++)if(session[i]!=packet[i])return false;
         for(int i=16;i<packet.Length;i++)if(packet[i]>1)return false;
-        last=packet;
-        bool changed=false;
-        for(int i=0;i<marks.Length;i++) {
-            bool seen=packet[i+16]!=0;
-            foreach(var m in marks[i]){changed|=m.Seen!=seen;m.Seen=seen;}
-        }
-        return changed;
+        return true;
     }
     public void Dispose() {
-        if(session==null)return;
-        session=null;last=null;marks=null;
+        session=null;Indices=null;
         try {File.Delete(path);}catch(IOException){}catch(UnauthorizedAccessException){}
     }
 }

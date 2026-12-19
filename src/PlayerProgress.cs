@@ -1,0 +1,52 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace QueensMap {
+
+sealed class LootSample {
+    public readonly byte[] Bytes;
+    public readonly int Tick;
+    public LootSample(byte[] bytes,int tick){Bytes=bytes;Tick=tick;}
+    public bool Fresh(int now)=>unchecked((uint)(now-Tick))<2000;
+}
+
+// UI-thread owner of player state. A valid live snapshot overrides both true and false
+// for its own GUIDs only. Checkpoints and all other IDs still come from disk.
+sealed class PlayerProgress {
+    public Progress Disk {get;private set;}
+    LootSample live;
+    IReadOnlyDictionary<string,int> indices;
+    public bool Connected=>live!=null;
+    public void FromDisk(Progress disk)=>Disk=disk;
+    public void Reset(){Disk=null;ClearLive();}
+    public void ClearLive(){live=null;indices=null;}
+    public bool Update(LootFeed feed,LootSample sample,int now) {
+        if(sample!=null && sample!=live && sample.Fresh(now) && feed.Valid(sample.Bytes)) {
+            bool changed=live==null || indices!=feed.Indices;
+            if(!changed)for(int i=16;i<sample.Bytes.Length;i++)
+                if(sample.Bytes[i]!=live.Bytes[i]){changed=true;break;}
+            indices=feed.Indices;live=sample;
+            return changed;
+        }
+        if(live==null || (live.Fresh(now) && indices==feed.Indices))return false;
+        ClearLive();return true;
+    }
+    public bool Seen(Landmark mark) {
+        if(mark.Id==null)return false;
+        if(live!=null && mark.IsLoot && indices.TryGetValue(mark.Id,out int i))return live.Bytes[i]!=0;
+        return Disk!=null && Disk.Unlocked.Contains(mark.Id);
+    }
+    public bool Remaining(Landmark mark) {
+        if(mark.Contents==null || mark.Contents.Count==0)return !Seen(mark);
+        foreach(var child in mark.Contents)if(!Seen(child))return true;
+        return false;
+    }
+    public string Title(Landmark mark) {
+        if(mark.Contents==null)return mark.Title;
+        var names=mark.Contents.Where(x=>!Seen(x)).Select(x=>x.Name).Distinct().ToArray();
+        if(names.Length==0)return mark.Name;
+        return (Seen(mark)?"可拾取":mark.Kind==Kind.Secret?"暗格":mark.Name)+" · "+string.Join("、",names);
+    }
+}
+}

@@ -24,6 +24,7 @@ sealed class TerrainInk {
     }
     static readonly Color[,] fill=new Color[colors.Length,Steps+1];
     static readonly Pen[] edge=new Pen[24];
+    public static int EdgeCount=>edge.Length;
     static readonly float[] light=new float[Steps+1];
     static Color Shade(Color color,float value) {
         int Mix(int a,int b)=>(int)Math.Round(a+(b-a)*value);

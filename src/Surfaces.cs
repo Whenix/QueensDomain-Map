@@ -4,29 +4,22 @@ using System.Linq;
 using System.Text;
 using System.Numerics;
 using System.Collections.Generic;
+using static QueensMap.World;
 
 namespace QueensMap {
 using V=Vector3;
 enum Surface : byte { Unknown, Stone, Tile, Earth, Sand, Timber, Metal, Carpet, Water, DeepWater }
 
-sealed partial class World {
+sealed partial class WorldLoader {
     // Broad metal tops (pipes, jump platforms) may have collision but no navigation polygon.
     // Keep these out of the routing graph and index them by centre for the detailed views.
-    readonly Dictionary<(int,int),List<Face>> Metal=new Dictionary<(int,int),List<Face>>();
-    const int MetalCell=10;
+    public readonly Dictionary<(int,int),List<Face>> Metal=new Dictionary<(int,int),List<Face>>();
+    public const int MetalCell=10;
     public readonly WaterMap Water=new WaterMap();
 
     // Match the centre of each walkable polygon to the surface directly beneath it.
-    void ReadSurfaces(GamePak pak) {
+    void ReadSurfaces(IGameAssets pak,Dictionary<string,V> placements,byte[] collision) {
         var cache=new Dictionary<string,Surface>();
-        var placements=new Dictionary<string,V>(StringComparer.OrdinalIgnoreCase);
-        foreach(var path in pak.Paths) {
-            if(!path.StartsWith(Maps) || !path.EndsWith(".umap") || path.Contains("Cutscene"))continue;
-            var name=Path.GetFileNameWithoutExtension(path);
-            if(name.Length<4 || name[3]!='_' || !int.TryParse(name.Substring(0,3),out int zone) || zone<50 || zone>=900)continue;
-            try {new Level(pak,path).WaterPlacements(placements);}
-            catch(InvalidDataException) { /* Optional level. Skip unverified water transforms. */ }
-        }
         V waterOffset=V.Zero;
         bool placed=false,ocean=false;
         var cells=new Dictionary<(int,int),List<int>>();
@@ -69,9 +62,10 @@ sealed partial class World {
                 }
             }
         }
+        V[] vertices=null;
         foreach(var file in pak.Paths) {
-            if(!file.EndsWith(".uexp") ||
-               !(file.StartsWith(Content+"RuinsLevel/") || file.StartsWith(Content+"OtherWorld/")))continue;
+            if(!file.EndsWith(".uexp",StringComparison.Ordinal) ||
+               !(file.StartsWith(Content+"RuinsLevel/",StringComparison.Ordinal) || file.StartsWith(Content+"OtherWorld/",StringComparison.Ordinal)))continue;
             string id=Path.GetFileNameWithoutExtension(file);
             placed=placements.TryGetValue(id,out waterOffset);
             int length=pak.Length(file);
@@ -81,8 +75,8 @@ sealed partial class World {
             if(!pak.Has(header) || file.Contains("/Intro/") || file.Contains("PPC") || file.Contains("_Sky_"))continue;
             try {
                 var mesh=new Level(pak,header,true);
-                mesh.ReadSurfaceMesh(pak,file,cache,Match);
-            } catch(InvalidDataException) { /* Optional material data. Retain the navigation surface. */ }
+                mesh.ReadSurfaceMesh(pak,file,cache,Match,ref collision,ref vertices);
+            } catch(Exception e) when(ResourceError(e)) {Limits|=MapLimit.Materials;}
         }
         Water.Finish();
     }
@@ -99,9 +93,9 @@ sealed partial class World {
                 if(Ref(root,"AttachParent")!=0 || Name(i).IndexOf("shadow",StringComparison.OrdinalIgnoreCase)>=0)continue;
                 V Read(string key,V fallback) {
                     int p=Field(root,key,"StructProperty");
-                    if(p<0 || I(body,p+16)!=12)return fallback;
+                    if(p<0 || BodyInt(p+16)!=12)return fallback;
                     p+=49;
-                    return new V(F(body,p),F(body,p+4),F(body,p+8));
+                    return new V(BodyFloat(p),BodyFloat(p+4),BodyFloat(p+8));
                 }
                 if(Read("RelativeScale3D",V.One)!=V.One || Read("RelativeRotation",V.Zero)!=V.Zero)continue;
                 V pos=Read("RelativeLocation",V.Zero);
@@ -112,8 +106,8 @@ sealed partial class World {
             }
         }
 
-        static Surface Material(GamePak pak,string path) {
-            if(!path.StartsWith("/Game/"))return Surface.Unknown;
+        static Surface Material(IGameAssets pak,string path) {
+            if(!path.StartsWith("/Game/",StringComparison.Ordinal))return Surface.Unknown;
             string key=Content+path.Substring(6)+".uasset";
             if(!pak.Has(key))return Surface.Unknown;
             string headerText=Encoding.ASCII.GetString(pak.Get(key,0,32768));
@@ -136,7 +130,7 @@ sealed partial class World {
             return tag=="Stone" || id.Contains("stone") || id.Contains("rock")?Surface.Stone:Surface.Unknown;
         }
 
-        public void ReadSurfaceMesh(GamePak pak,string file,Dictionary<string,Surface> cache,Action<V,V,V,Surface> match) {
+        public void ReadSurfaceMesh(IGameAssets pak,string file,Dictionary<string,Surface> cache,Action<V,V,V,Surface> match,ref byte[] collision,ref V[] vertices) {
             if(!ids.TryGetValue("MaterialInterface",out int field) || !ids.TryGetValue("ObjectProperty",out int kind) ||
                !ids.ContainsKey("StaticMaterials") || !ids.ContainsKey("BodySetup"))return;
             int setup=0,mesh=0;
@@ -146,17 +140,20 @@ sealed partial class World {
                 if(type=="StaticMesh")mesh=Obj(i);
             }
             if(setup==0 || mesh==0)return;
-            var data=pak.Get(file,I(header,setup+36)-header.Length,I(header,setup+28));
+            int size=I(header,setup+28);
+            var data=collision=pak.Get(file,I(header,setup+36)-header.Length,size,collision);
+            if(size<0 || size>data.Length)throw new InvalidDataException("碰撞数据不完整。");
             // UE 4.27 cooked PhysX triangle mesh, with per-triangle material indices.
             int p=0;
-            while(p+28<=data.Length && (data[p]!=78 || I(data,p)!=0x0153584e || I(data,p+4)!=0x4853454d))p++;
-            if(p+28>data.Length || I(data,p+8)!=14 || I(data,p+12)!=0)return;
+            while(p+28<=size && (data[p]!=78 || I(data,p)!=0x0153584e || I(data,p+4)!=0x4853454d))p++;
+            if(p+28>size || I(data,p+8)!=14 || I(data,p+12)!=0)return;
             int flags=I(data,p+16),nv=I(data,p+20),nt=I(data,p+24);
             if((flags!=11 && flags!=3) || nv<3 || nt<1)return;
             p+=28;
             int width=flags==11?2:4;
-            if(p+12L*nv+(3L*width+2)*nt>data.Length)return;
-            V[] vertices=new V[nv];float radius=0;
+            if(p+12L*nv+(3L*width+2)*nt>size)return;
+            if(vertices==null || vertices.Length<nv)vertices=new V[nv];
+            float radius=0;
             for(int i=0;i<nv;i++,p+=12) {
                 var v=Project(F(data,p),F(data,p+4),F(data,p+8));
                 if(!(v.LengthSquared()<16000000))return;

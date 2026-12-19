@@ -16,13 +16,14 @@ sealed class WaterMap {
     readonly Dictionary<(int,int),List<Patch>> grid=new Dictionary<(int,int),List<Patch>>();
     readonly List<Patch> faces=new List<Patch>();
     V seaMin=new V(float.MaxValue),seaMax=new V(float.MinValue);
-    readonly List<(float low,float high)> bands=new List<(float,float)>();
+    readonly List<(float low,float high,int start,int end)> bands=new List<(float,float,int,int)>();
     public void Finish() {
         faces.Sort((a,b)=>a.min.Z.CompareTo(b.min.Z));
-        foreach(var f in faces) {
+        for(int index=0;index<faces.Count;index++) {
+            var f=faces[index];
             int i=bands.Count-1;
-            if(i<0 || f.min.Z>bands[i].high)bands.Add((f.min.Z,f.max.Z));
-            else bands[i]=(bands[i].low,Math.Max(bands[i].high,f.max.Z));
+            if(i<0 || f.min.Z>bands[i].high)bands.Add((f.min.Z,f.max.Z,index,index+1));
+            else bands[i]=(bands[i].low,Math.Max(bands[i].high,f.max.Z),bands[i].start,index+1);
         }
     }
     public float Below(V p,Route route) {
@@ -98,13 +99,20 @@ sealed class WaterMap {
         return ground.Center.Z;
     }
     public void Collect(List<(Face,Surface)> layer,V center,float w,float h,float low,float high) {
-        foreach(var f in faces) {
-            if(f.max.Z<low || f.min.Z>high || f.min.X>center.X+w || f.max.X<center.X-w ||
-               f.min.Y>center.Y+h || f.max.Y<center.Y-h)continue;
-            if(f.min.Z>=low && f.max.Z<=high)layer.Add((f.face,Surface.DeepWater));
-            else {
-                var v=f.face.Corners;
-                Slice(layer,v[0],v[1],v[2],low,high,Surface.DeepWater);
+        if(low>high)return;
+        float left=center.X-w,right=center.X+w,top=center.Y-h,bottom=center.Y+h;
+        foreach(var band in bands) {
+            if(band.low>high)break;
+            if(band.high<low)continue;
+            for(int i=band.start;i<band.end;i++) {
+                var f=faces[i];
+                if(f.min.Z>high)break;
+                if(f.max.Z<low || f.min.X>right || f.max.X<left || f.min.Y>bottom || f.max.Y<top)continue;
+                if(f.min.Z>=low && f.max.Z<=high)layer.Add((f.face,Surface.DeepWater));
+                else {
+                    var v=f.face.Corners;
+                    Slice(layer,v[0],v[1],v[2],low,high,Surface.DeepWater);
+                }
             }
         }
     }

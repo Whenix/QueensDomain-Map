@@ -27,19 +27,14 @@ sealed class DepthRange {
     public DepthRange(Route route) {
         this.route=route;
         var world=route.World;
-        float low=0,high=0;
-        void Include(float z){low=Math.Min(low,z);high=Math.Max(high,z);}
-        foreach(var f in world.Ground)foreach(var p in f.Corners)Include(p.Z);
-        foreach(var f in world.MetalTops)Include(f.Center.Z);
-        foreach(var m in world.Marks)Include(m.Point.Z);
-        Min=10*(int)Math.Floor(low/10);
-        Max=Math.Max(Min+10,10*(int)Math.Ceiling(high/10));
+        Min=10*(int)Math.Floor(world.Bounds.low.Z/10);
+        Max=Math.Max(Min+10,10*(int)Math.Ceiling(world.Bounds.high.Z/10));
         Reset();
     }
     public void Track(Vector3 point) {
         anchor=point;
         if(!Automatic || Dragging)return;
-        float bottom=route.World.Water.Below(point,route);
+        float bottom=route.WaterBelow(point);
         Low=(int)Math.Max(Min,Math.Min(Max-1,bottom));
         High=(int)Math.Round(Math.Max(Low+1,Math.Min(Max,point.Z+Floors.Headroom)));
     }

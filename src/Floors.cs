@@ -9,6 +9,7 @@ sealed class Floors {
     Vector3 last;
     int direction,frames;
     bool initialized,following;
+    public void Reset()=>initialized=false;
 
     public const float SameFloor=2.5f;
     public const float Headroom=12;
@@ -44,11 +45,7 @@ sealed class Floors {
     }
 
     public static (Vector3 center,float zoom) WorldFrame(World world,float z,Size viewport) {
-        var low=new Vector3(float.MaxValue);var high=new Vector3(float.MinValue);
-        void Include(Vector3 v) {low=Vector3.Min(low,v);high=Vector3.Max(high,v);}
-        foreach(var face in world.Ground)foreach(var v in face.Corners)Include(v);
-        foreach(var face in world.MetalTops)foreach(var v in face.Corners)Include(v);
-        foreach(var spot in world.Locations.Values)Include(spot.Point);
+        var (low,high)=world.Bounds;
         var center=(low+high)*.5f;center.Z=z;
         float zoom=Math.Min(Math.Max(1,viewport.Width-56)/Math.Max(1,high.X-low.X),
                             Math.Max(1,viewport.Height-56)/Math.Max(1,high.Y-low.Y));

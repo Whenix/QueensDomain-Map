@@ -11,8 +11,17 @@ class Route {
     public string Status="";
     int previous=-1,end;
     V? lastFrom;
+    V? lastWaterPoint;
+    float lastWaterLevel;
     float remaining;
     public Route(World world){World=world;}
+    // Both cameras query the same static terrain at the player's feet.
+    public float WaterBelow(V point) {
+        if(lastWaterPoint==point)return lastWaterLevel;
+        lastWaterLevel=World.Water.Below(point,this);
+        lastWaterPoint=point;
+        return lastWaterLevel;
+    }
     static float Distance2(V p,V a,V b) {
         V v=b-a,d=p-a;
         float t=Math.Max(0,Math.Min(1,(v.X*d.X+v.Y*d.Y)/Math.Max(.0001f,v.X*v.X+v.Y*v.Y)));
@@ -23,7 +32,8 @@ class Route {
         float best=float.MaxValue,limit=xy*xy+z*z,range=(float)Math.Sqrt(limit);
         foreach(int i in World.Near(p.X,p.Y,range,range)) {
             var f=World.Ground[i];float dz=Math.Abs(f.Center.Z-p.Z);
-            if(dz>z+1)continue;
+            float penalty=dz*dz*.15f;
+            if(dz>z+1 || penalty>=best)continue;
             bool left=false,right=false;
             float d=float.MaxValue;
             var a=f.Corners[f.Corners.Length-1];
@@ -34,7 +44,7 @@ class Route {
             }
             if(!(left && right)) d=Math.Min(d,dz*dz);
             if(d>limit)continue;
-            d+=dz*dz*.15f;
+            d+=penalty;
             if(d<best) {best=d;nearest=i;}
         }
         return nearest;
@@ -94,15 +104,16 @@ class Route {
         previous=start;Path.Clear();
         Status="未找到连通路线";
         if(start<0 || end<0)return;
-        var frontier=new SortedSet<(float cost,int node)>();
-        var costs=new Dictionary<int,float>{{start,0}};
-        var prev=new Dictionary<int,(int node,V mid)>();
-        frontier.Add((0,start));
+        var target=World.Ground[end].Center;
+        var frontier=new SortedSet<(float priority,int node,float cost)>();
+        var visits=new Dictionary<int,(float cost,int parent,V mid)>{{start,(0,-1,V.Zero)}};
+        frontier.Add((0,start,0));
         while(frontier.Count>0) {
             var entry=frontier.Min;frontier.Remove(entry);int i=entry.node;
+            if(entry.cost>visits[i].cost)continue;
             if(i==end) {
                 Path.Add(to);
-                while(i!=start) { var edge=prev[i];Path.Add(edge.mid);i=edge.node; }
+                while(i!=start) {var edge=visits[i];Path.Add(edge.mid);i=edge.parent;}
                 Path.Add(from);Path.Reverse();
                 remaining=0;for(int k=2;k<Path.Count;k++)remaining+=V.Distance(Path[k-1],Path[k]);
                 MoveStart(from);
@@ -111,10 +122,10 @@ class Route {
             var f=World.Ground[i];
             foreach(var edge in f.Next) {
                 V next=World.Ground[edge.index].Center;
-                float price=costs[i]+V.Distance(f.Center,edge.through)+V.Distance(edge.through,next);
-                if(costs.TryGetValue(edge.index,out float known) && known<=price)continue;
-                costs[edge.index]=price;prev[edge.index]=(i,edge.through);
-                frontier.Add((price+V.Distance(next,World.Ground[end].Center),edge.index));
+                float price=entry.cost+V.Distance(f.Center,edge.through)+V.Distance(edge.through,next);
+                if(visits.TryGetValue(edge.index,out var known) && known.cost<=price)continue;
+                visits[edge.index]=(price,i,edge.through);
+                frontier.Add((price+V.Distance(next,target),edge.index,price));
             }
         }
     }
