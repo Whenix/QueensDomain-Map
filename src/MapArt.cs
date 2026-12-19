@@ -432,14 +432,12 @@ sealed class MapArt : IDisposable {
             }
 
             string area=World.AreaAt(Player.Point);
-            string bottom=$"{area}  ·  {c/Scale:F0} m";
-            if(g.MeasureString(bottom,Bold).Width>c*1.04f)bottom=area;
-            float y=Size.Height-32, w=g.MeasureString(bottom,Bold).Width*.5f+6;
+            float y=Size.Height-32, w=g.MeasureString(area,Bold).Width*.5f+6;
             var plate=new[]{new PointF(c-w-9,y),new PointF(c-w,y-12),new PointF(c+w,y-12),
                 new PointF(c+w+9,y),new PointF(c+w,y+12),new PointF(c-w,y+12)};
             g.FillPolygon(black,plate);
             for(int i=0;i<6;i+=3)g.DrawLines(trim,new[]{plate[(i+5)%6],plate[i],plate[i+1]});
-            Text(g,bottom,c,y,White,Bold);
+            Text(g,area,c,y,White,Bold);
         }
     }
     public void Draw(Graphics g,Size size) {

@@ -241,7 +241,7 @@ sealed class Explorer:Form {
     [DllImport("user32.dll")]static extern bool RegisterHotKey(IntPtr h,int id,int flags,int key);
     [DllImport("user32.dll")]static extern bool UnregisterHotKey(IntPtr h,int id);
     [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr handle);
-    readonly Keys[] keys={Keys.M,Keys.L,Keys.P};
+    const int MapHotkeyId=1;
     bool menu;
     bool keysOn,anyFailed,alternateMapKey;
     readonly Game game=new Game();
@@ -366,7 +366,7 @@ sealed class Explorer:Form {
         keep.MouseLeave+=(o,e)=>map.Hint(null);
         bar.Controls.Add(keep);
         var filters=new Panel{Name="LootFilters",Location=new Point(0,394),Size=new Size(Rail-18,124),Visible=false};
-        var actions=new Panel{Location=filters.Location,Size=new Size(Rail-18,262)};
+        var actions=new Panel{Location=filters.Location,Size=new Size(Rail-18,234)};
         bar.Controls.AddRange(new Control[]{filters,actions});
         var chests=new CheckBox{Location=new Point(20,0),Size=new Size(227,28),Text="显示剩余宝箱和暗格",
             ForeColor=White,FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand};
@@ -430,15 +430,14 @@ sealed class Explorer:Form {
         section=actions;
         LabelAt("地图操作",0,25,Gold,13,true);
         Btn("收起地图    M",19,30,229,()=>Fold(true));
-        Btn("在脚下标记或取消   Alt + P",19,75,229,()=>trail.Pin(large.Player.Point));
+        Btn("在脚下标记或取消",19,75,229,()=>trail.Pin(large.Player.Point));
         LabelAt("滚轮缩放，按住左键拖动\n左键找路，右键清除路线\nCtrl + 左键添加或移除标记",124,70,Muted,13);
-        var legend=LabelAt("",206,56,Muted,13);
+        var legend=LabelAt("",206,28,Muted,13);
         legend.Paint+=(o,e)=>{
             var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
             Symbol(g,Kind.Crystal,true,11,14,7);Symbol(g,Kind.Gate,true,111,14,7);
             TextRenderer.DrawText(g,"晶石碑",legend.Font,new Point(24,5),CrystalBlue);
             TextRenderer.DrawText(g,"飞翼祭坛",legend.Font,new Point(125,5),Jade);
-            TextRenderer.DrawText(g,"亮心表示已到访，绿线表示足迹",legend.Font,new Point(0,31),Muted);
         };
         Sync();
         large.Player=mini.Player=new Pose(3871,-1723,145,0);
@@ -483,7 +482,7 @@ sealed class Explorer:Form {
         trail.Save();tracking=false;
     }
     void Stats() {
-        stats.Text=save==null?"待首次保存   ·   单独记录足迹":$"晶石碑   {Count(Kind.Crystal)}       祭坛   {Count(Kind.Gate)}";
+        stats.Text=save==null?"":$"晶石碑   {Count(Kind.Crystal)}       祭坛   {Count(Kind.Gate)}";
     }
     void ApplySave((Progress next,string legacy) result) {
         var (next,legacy)=result;
@@ -507,7 +506,7 @@ sealed class Explorer:Form {
         hover=null;Message();
     }
     void Sync() {
-        layers.Text=(large.LimitToFloor?"查看本层":"自动分层")+"   ·   Alt + L";
+        layers.Text=large.LimitToFloor?"查看本层":"自动分层";
     }
     void Message(){
         status.Text=trackWarning??hover??(route.Goal.HasValue?route.Status:alternateMapKey?"M 被占用，请用 Alt + M 展开或收起地图。":anyFailed?"部分快捷键被占用，可使用侧栏按钮":
@@ -515,23 +514,16 @@ sealed class Explorer:Form {
     }
     void KeysActive(bool active) {
         if(active==keysOn)return;keysOn=active;anyFailed=false;alternateMapKey=false;
-        for(int i=0;i<keys.Length;i++) {
-            if(!active){UnregisterHotKey(Handle,i+1);continue;}
-            if(RegisterHotKey(Handle,i+1,i==0?0x4000:0x4001,(int)keys[i]))continue;
-            anyFailed=true;
-            if(i==0)alternateMapKey=RegisterHotKey(Handle,1,0x4001,(int)Keys.M);
-        }
+        if(!active){UnregisterHotKey(Handle,MapHotkeyId);return;}
+        const int noRepeat=0x4000,alt=0x0001;
+        anyFailed=!RegisterHotKey(Handle,MapHotkeyId,noRepeat,(int)Keys.M);
+        if(anyFailed)alternateMapKey=RegisterHotKey(Handle,MapHotkeyId,noRepeat|alt,(int)Keys.M);
     }
     protected override void WndProc(ref Message msg) {
-        if(msg.Msg==0x312 && msg.WParam.ToInt32()>0 && msg.WParam.ToInt32()<=keys.Length){
+        if(msg.Msg==0x312 && msg.WParam==(IntPtr)MapHotkeyId){
             var active=GetForegroundWindow();
             if(active!=Handle && active!=game.Window)return;
-            if(!large.Live && keys[msg.WParam.ToInt32()-1]!=Keys.M)return;
-            switch(keys[msg.WParam.ToInt32()-1]) {
-                case Keys.M:Expand();break;
-                case Keys.L:Layer();break;
-                case Keys.P:trail.Pin(large.Player.Point);break;
-            }
+            Expand();
             updateMini=true;Sync();map.Invalidate();return;
         }
         base.WndProc(ref msg);

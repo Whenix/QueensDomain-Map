@@ -29,6 +29,7 @@ class UiCheck {
         ((Label)Field("source")).Text="●   定位预览     1 m";
         ((Label)Field("place")).Text=w.AreaAt(p.Point)+"   ·   近 骑士营地";
         Call("Stats");Call("Message");
+        if(((Label)Field("stats")).Text!="")throw new Exception("Unexpected pending save text");
         if(((Label)Field("status")).Text!="")throw new Exception("Unexpected idle map text");
         void Mouse(string method,int x,int y,int delta=0)=>typeof(Canvas).GetMethod(method,BindingFlags.NonPublic|BindingFlags.Instance).Invoke(canvas,new object[]{new MouseEventArgs(MouseButtons.Left,1,x,y,delta)});
         Vtest();
@@ -42,9 +43,12 @@ class UiCheck {
             Call("Home");
             var small=(MapArt)Field("mini");
             var layer=(Button)Field("layers");
+            if(layer.Text!="自动分层")throw new Exception("Unexpected layer label");
             layer.PerformClick();
-            if(!xmap.ThisFloorOnly || !small.ThisFloorOnly || !layer.Text.StartsWith("查看本层"))throw new Exception("Layer button failed");
+            if(!xmap.ThisFloorOnly || !small.ThisFloorOnly || layer.Text!="查看本层")throw new Exception("Layer button failed");
             var panel=m.Controls.OfType<Panel>().Single(c=>c.Dock==DockStyle.Left);
+            if(!panel.Controls.OfType<Panel>().SelectMany(c=>c.Controls.OfType<Button>()).Any(b=>b.Visible && b.Text=="在脚下标记或取消"))
+                throw new Exception("Missing marker button or stale shortcut");
             void Click(string name)=>panel.Controls.OfType<Button>().Single(b=>b.Text==name).PerformClick();
             var range=xmap.Depth;
             range.Begin(new Point(range.Rail,range.Top));range.Move(range.Y(-325));range.End();
