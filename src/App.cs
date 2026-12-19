@@ -194,7 +194,9 @@ sealed class Canvas:Control {
         }
         if(Art.Depth.Bounds.Contains(e.Location)) {
             Cursor=Cursors.Hand;
-            Hint(Art.Depth.Collapsed?"点击展开查看深度。":"默认向上 12 米，下至当地水面。拖动数字调整范围，滚轮微调 1 米，拖动中段平移。");
+            Hint(Art.Depth.Collapsed?"点击展开查看深度。":
+                Art.WorldView?"当前为全游戏地图，深度条筛选地形和地标。点“回到位置”或“本层全图”查看水面。":
+                "默认向上 12 米，下至当地水面。拖动数字调整范围，滚轮微调 1 米，拖动中段平移。");
             return;
         }
         Cursor=Cursors.Cross;

@@ -320,6 +320,30 @@ class Check {
            if(!Tunnel() || d.High!=-190)throw new Exception("Sea followed player underground");
            Console.WriteLine("Beach, water occlusion, shallows, manual dive, reset and underground OK");
        }
+       // Moving either world-depth handle must not switch the ocean back on.
+       using(var atlas=new MapArt(m,walk,r,false) {
+           Live=true,WorldView=true,Depth=new DepthRange(r),Scale=.49f,FloorZ=home.Point.Z,
+           Center=home.Point,Player=new Pose(0,0,0,0){Point=home.Point+new Vector3(0,0,.9f)}})
+       using(var image=new Bitmap(988,829))using(var g=Graphics.FromImage(image)) {
+           var d=atlas.Depth;
+           d.Layout(image.Size);d.Track(home.Point);d.ShowAll();
+           void CheckWorld() {
+               atlas.Draw(g,image.Size);
+               if(!atlas.Hits.Any(h=>h.mark==home) || atlas.Target(Point.Round(atlas.Screen(home.Point)))!=home.Point)
+                   throw new Exception("Ocean blocked an underground landmark on the world map");
+               if(image.GetPixel(80,260)!=MapArt.Sea)throw new Exception("Ocean flooded the world map");
+           }
+           CheckWorld();
+           d.Wheel(new Point(d.Rail,d.Top),-120);
+           if(!d.Limited)throw new Exception("World depth did not change");
+           CheckWorld();
+           d.Wheel(new Point(d.Rail,d.Bottom),120);
+           CheckWorld();
+           d.Wheel(new Point(d.Rail,d.Y(d.Low)),(-100-d.Low)*120);
+           atlas.Draw(g,image.Size);
+           if(atlas.Hits.Any(h=>h.mark==home))throw new Exception("World depth ignored the lower handle");
+           Console.WriteLine("World overview keeps terrain and landmark picking when either handle moves");
+       }
        // The castle used to disappear at the old 1.4x detail threshold.
        var castle=m.Locations["Castle_Start_Save"].Point;
        castle.Z=-348;

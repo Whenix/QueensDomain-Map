@@ -445,7 +445,8 @@ sealed class MapArt : IDisposable {
     public void Draw(Graphics g,Size size) {
         Size=size;int start=0;
         if(Mini)miniLow=World.Water.Below(new V(Player.Point.X,Player.Point.Y,FloorZ),Route);
-        waterRange=WorldView && Depth?.Limited!=true?(float.MaxValue,float.MinValue):
+        // Changing either world-view handle must not put the ocean over the underground map.
+        waterRange=WorldView?(float.MaxValue,float.MinValue):
             World.Water.Range(Lower,Upper,FloorZ,Mini || Depth==null || Depth.Automatic);
         bool persistent=Trail.Available && Trail.Keep;
         bool dense=Mini && persistent && Trail.Samples.Count>2048;
@@ -479,7 +480,7 @@ sealed class MapArt : IDisposable {
                 g.DrawLines(pen,new[]{new PointF(x,y-6),new PointF(x,y),new PointF(x+span*Scale,y),new PointF(x+span*Scale,y-6)});
             }
             Text(g,span+" m",x+span*Scale*.5f,y-18,White,Caption,true);
-            if(Depth!=null)Depth.Draw(g,Stack.Height);
+            if(Depth!=null)Depth.Draw(g,Stack.Height,WorldView);
         }
     }
 }

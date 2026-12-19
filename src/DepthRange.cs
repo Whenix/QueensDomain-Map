@@ -91,7 +91,7 @@ sealed class DepthRange {
         Adjust(Nearest(p),Low,High,wheelRemainder/120);
         wheelRemainder%=120;
     }
-    public void Draw(Graphics g,float playerZ) {
+    public void Draw(Graphics g,float playerZ,bool worldView) {
         int x=Bounds.Left,y=Bounds.Top,mid=x+66;
         using(var card=new SolidBrush(Color.FromArgb(245,13,25,27)))
         using(var border=new Pen(Color.FromArgb(74,96,92)))
@@ -132,7 +132,8 @@ sealed class DepthRange {
                 using(var swatch=new SolidBrush(TerrainInk.Fill(type,0)))g.FillRectangle(swatch,left,legend-5,10,10);
                 Text(g,name,left+29,legend,Muted,Tiny);
             }
-            Key(x+16,Surface.Water,"浅滩");Key(x+76,Surface.DeepWater,"水面");
+            if(worldView)Text(g,"全图已隐藏水面",mid,legend,Muted,Tiny);
+            else {Key(x+16,Surface.Water,"浅滩");Key(x+76,Surface.DeepWater,"水面");}
             g.FillRectangle(plate,x+10,Bounds.Bottom-37,112,27);
             Text(g,Automatic?"自动跟随中":"恢复自动范围",mid,Bounds.Bottom-24,Automatic?Green:White);
         }
