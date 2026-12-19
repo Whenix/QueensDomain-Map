@@ -153,6 +153,9 @@ class UiCheck {
             if(!canvas.Follow)throw new Exception("Home failed");
             var keep=(CheckBox)panel.Controls["KeepTrail"];
             if(keep.Checked || !keep.Visible)throw new Exception("Unexpected retention default");
+            if(keep.Top<layer.Bottom || keep.Top-layer.Bottom>12 ||
+               panel.Controls.OfType<Label>().Any(c=>c.Visible && c.Top>=layer.Bottom && c.Left<keep.Right && c.Top<keep.Bottom))
+                throw new Exception("Trail control must directly follow the floor button without a material legend");
             keep.Checked=true;
             if(!xmap.Trail.Keep || !small.Trail.Keep)throw new Exception("Retention did not sync");
             keep.Checked=false;

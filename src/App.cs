@@ -350,21 +350,10 @@ sealed class Explorer:Form {
         };
         bar.Controls.Add(locations);
         layers=Btn("",19,273,229,Layer);
-        var materials=LabelAt("",313,26,Muted,12);
-        materials.Paint+=(o,e)=>{
-            int x=2;
-            void Key(Surface type,string name) {
-                using(var b=new SolidBrush(TerrainInk.Fill(type,0)))e.Graphics.FillRectangle(b,x,9,10,10);
-                TextRenderer.DrawText(e.Graphics,name,materials.Font,new Point(x+12,5),Muted);
-                x+=name.Length*12+31;
-            }
-            Key(Surface.Tile,"石");Key(Surface.Earth,"土");Key(Surface.Sand,"沙");
-            Key(Surface.Timber,"木");Key(Surface.Metal,"金属");
-        };
-        var keep=new CheckBox{Name="KeepTrail",Text="开启足迹保留",Location=new Point(20,340),
+        var keep=new CheckBox{Name="KeepTrail",Text="开启足迹保留",Location=new Point(20,316),
             Size=new Size(130,28),Checked=trail.Keep,ForeColor=White,FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand};
-        var duration=LabelAt("",343,23,Muted,12);
-        duration.SetBounds(152,343,95,23);
+        var duration=LabelAt("",319,23,Muted,12);
+        duration.SetBounds(152,319,95,23);
         duration.Text=trail.Keep?"长期记录":"最近 10 秒";
         keep.CheckedChanged+=(o,e)=>{
             if(!trail.SetKeep(keep.Checked))trackWarning="足迹偏好无法保存，本次切换仍然有效。";
@@ -374,7 +363,7 @@ sealed class Explorer:Form {
         keep.MouseEnter+=(o,e)=>map.Hint("关闭时只显示最近 10 秒的足迹。已保存的足迹和手动标记会保留。");
         keep.MouseLeave+=(o,e)=>map.Hint(null);
         bar.Controls.Add(keep);
-        var filters=new Panel{Name="LootFilters",Location=new Point(0,418),Size=new Size(Rail-18,124),Visible=false};
+        var filters=new Panel{Name="LootFilters",Location=new Point(0,394),Size=new Size(Rail-18,124),Visible=false};
         var actions=new Panel{Location=filters.Location,Size=new Size(Rail-18,262)};
         bar.Controls.AddRange(new Control[]{filters,actions});
         var chests=new CheckBox{Location=new Point(20,0),Size=new Size(227,28),Text="显示剩余宝箱和暗格",
@@ -391,7 +380,7 @@ sealed class Explorer:Form {
         filters.Controls.Add(chests);
         const string openLoot="开启 NPC 和物品提示";
         Button toggle=null;
-        toggle=Btn(openLoot,19,375,229,ToggleLoot);
+        toggle=Btn(openLoot,19,351,229,ToggleLoot);
         toggle.Name="ToggleLoot";
         void ToggleLoot() {
             if(!prefs.Confirmed) {
