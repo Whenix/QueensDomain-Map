@@ -2,10 +2,11 @@
 
 在《女王魔域》里按 **M** 打开可拖动的大地图，再按一次回到右上角的小地图。地图显示角色朝向、附近楼层、升降机和走过的路。
 
-| 下载 1.3.1，任选一个 | 适合谁 |
+| 下载 | 适合谁 |
 | --- | --- |
-| **[全整合版](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.1/QueensMap-1.3.1.zip)**（约 149 MB） | 第一次安装，或不确定电脑上有没有装过运行库的玩家 |
-| **[仅插件版](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.1/QueensMap-1.3.1-Plugin.zip)**（约 85 KB） | 已装好 UE4SS 和运行库，只想添加或更新地图的玩家 |
+| **[全整合版 1.3.1](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.1/QueensMap-1.3.1.zip)**（约 149 MB） | 第一次安装，或不确定电脑上有没有装过运行库的玩家 |
+| **[仅插件版 1.3.1](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.1/QueensMap-1.3.1-Plugin.zip)**（约 85 KB） | 已装好 UE4SS 和运行库，只想添加地图的玩家 |
+| **[一键更新包](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.1/QueensMap-Updater.zip)**（约 6.4 KB） | 已经装过 QueensMap 的玩家。[查看更新步骤](#一键更新) |
 
 [安装和操作](使用说明.md)　·　[从源码构建](构建.md)
 
@@ -23,6 +24,16 @@
 也可以[手动安装](使用说明.md#手动安装)。如果系统询问文件覆盖，请自行做好文件备份。
 
 安装包内有 UE4SS 脚本和独立的 Windows 绘图程序。脚本启动 `QueensMap.exe`，通过本机管道发送角色位置、朝向和菜单状态。开启物品提示后，脚本还会同步地图物品的拾取状态。地图程序从本机已安装的游戏读取地图，运行时不联网。模组不会改写游戏资源和游戏存档。
+
+## 一键更新
+
+1. 第一次更新时，下载[一键更新包](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.1/QueensMap-Updater.zip)，右键点击 ZIP，选择“全部解压”。
+2. 退出游戏和 QueensMap，双击解压后的 **一键更新.cmd**。游戏目录正确就点“是”，点“否”可以手动选择。
+3. 看到“已更新到”或“已是最新版本”后，就可以启动游戏了。
+
+**保留解压后的文件夹。** 下次退出游戏后，直接双击里面的 **一键更新.cmd**。请把它和 `Install.ps1` 放在一起。
+
+脚本只在双击时连接 GitHub。发现新正式版后，它会下载仅插件版，校验通过后把旧文件备份到 `Win64\QueensMap-backups`，再更新地图程序和脚本。设置、足迹、标记和其他模组都会保留。
 
 ## 走过的路和隐藏提示
 
