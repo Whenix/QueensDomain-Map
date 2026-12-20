@@ -8,9 +8,15 @@ using V=Vector3;
 // Water is an occluder, never a walkable face or a routing edge.
 sealed class WaterMap {
     public const float Shallow=.65f;
+    // The upper flat surface of the forest mesh covers a connected path 0.795 m below it.
+    const float LakeDepth=.8f;
+    float forestLake=float.MinValue;
+    float WadingDepth(Patch f)=>f.forest && f.min.Z==forestLake?LakeDepth:Shallow;
+    float AutoTop(float floor)=>floor>=forestLake-LakeDepth?Math.Max(floor+Shallow,forestLake):floor+Shallow;
     const int Cell=32;
     sealed class Patch {
         public V min,max;
+        public bool forest;
         public Face face;
     }
     readonly Dictionary<(int,int),List<Patch>> grid=new Dictionary<(int,int),List<Patch>>();
@@ -29,29 +35,29 @@ sealed class WaterMap {
     // Keep the island out of deep underground views without clipping neighbouring galleries.
     public float Ceiling(float z)=>z+Floors.Headroom<seaMax.Z?(float)Math.Floor(seaMax.Z):float.MaxValue;
     public float Below(V p,Route route) {
-        float top=p.Z+Shallow;
+        float top=AutoTop(p.Z);
         if(p.X>=seaMin.X && p.X<=seaMax.X && p.Y>=seaMin.Y && p.Y<=seaMax.Y && top>=seaMax.Z)
             return (float)Math.Floor(seaMax.Z-Shallow);
-        float z=At(p,float.MinValue,top);
-        if(z==float.MinValue)return z;
-        float bottom=(float)Math.Floor(z-Shallow);
+        var here=ColumnAt(p,float.MinValue,top);
+        if(here.level==float.MinValue)return here.level;
+        float bottom=(float)Math.Floor(here.bottom);
         // Lower both maps' range for an exposed pool beside a higher water surface.
         const int r=Overlay.Radius;
         for(int i=Block(p.X-r);i<=Block(p.X+r);i++)for(int j=Block(p.Y-r);j<=Block(p.Y+r);j++) {
             if(!grid.TryGetValue((i,j),out var group))continue;
             foreach(var f in group) {
                 var q=f.face.Center;
-                if(q.Z-Shallow>=bottom || (q.X-p.X)*(q.X-p.X)+(q.Y-p.Y)*(q.Y-p.Y)>r*r)continue;
-                float water=At(q,float.MinValue,top);
-                if(water==float.MinValue || water-Shallow>=bottom)continue;
-                if(route.SurfaceAt(q,false,water+Shallow,p.Z+Floors.Headroom)==null)
-                    bottom=(float)Math.Floor(water-Shallow);
+                if(q.Z-WadingDepth(f)>=bottom || (q.X-p.X)*(q.X-p.X)+(q.Y-p.Y)*(q.Y-p.Y)>r*r)continue;
+                var water=ColumnAt(q,float.MinValue,top);
+                if(water.level==float.MinValue || water.bottom>=bottom)continue;
+                if(route.SurfaceAt(q,false,water.level+Shallow,p.Z+Floors.Headroom)==null)
+                    bottom=(float)Math.Floor(water.bottom);
             }
         }
         return bottom;
     }
     public (float bottom,float top) Range(float low,float high,float floor,bool auto) {
-        if(auto)high=Math.Min(high,floor+Shallow);
+        if(auto)high=Math.Min(high,AutoTop(floor));
         float bottom=float.MaxValue,top=float.MinValue;
         if(low>high)return (bottom,top);
         foreach(var b in bands) {
@@ -62,10 +68,11 @@ sealed class WaterMap {
         return (bottom,top);
     }
     static int Block(float x)=>(int)Math.Floor(x/Cell);
-    public void Add(V a,V b,V c,bool ocean=false) {
+    public void Add(V a,V b,V c,bool ocean=false,bool forest=false) {
         V min=V.Min(a,V.Min(b,c)),max=V.Max(a,V.Max(b,c));
         if(ocean){seaMin=V.Min(seaMin,min);seaMax=V.Max(seaMax,max);}
-        var f=new Patch{min=min,max=max,face=new Face{Center=(a+b+c)/3,Corners=new[]{a,b,c},Material=Surface.DeepWater}};
+        if(forest)forestLake=Math.Max(forestLake,max.Z);
+        var f=new Patch{min=min,max=max,forest=forest,face=new Face{Center=(a+b+c)/3,Corners=new[]{a,b,c},Material=Surface.DeepWater}};
         faces.Add(f);
         // Ocean triangles can be much larger than a whole minimap.
         for(int i=Block(min.X);i<=Block(max.X);i++)for(int j=Block(min.Y);j<=Block(max.Y);j++) {
@@ -73,16 +80,17 @@ sealed class WaterMap {
             group.Add(f);
         }
     }
-    public float At(V p,float low,float high) {
-        float best=float.MinValue;
-        if(low>high || !grid.TryGetValue((Block(p.X),Block(p.Y)),out var group))return best;
+    public float At(V p,float low,float high)=>ColumnAt(p,low,high).level;
+    public (float level,float bottom) ColumnAt(V p,float low,float high) {
+        float best=float.MinValue,bottom=float.MinValue;
+        if(low>high || !grid.TryGetValue((Block(p.X),Block(p.Y)),out var group))return (best,bottom);
         foreach(var f in group) {
             if(f.max.Z<low || f.min.Z>high || f.max.Z<=best || p.X<f.min.X || p.X>f.max.X || p.Y<f.min.Y || p.Y>f.max.Y)continue;
             var tri=f.face.Corners;
             float z=Height(p,tri[0],tri[1],tri[2]);
-            if(z>=low && z<=high && z>best)best=z;
+            if(z>=low && z<=high && z>best){best=z;bottom=z-WadingDepth(f);}
         }
-        return best;
+        return (best,bottom);
     }
     static float Height(V p,V a,V b,V c) {
         var u=b-a;var v=c-a;var q=p-a;
@@ -145,10 +153,10 @@ sealed class WaterMap {
         foreach(var p in points)center+=p;
         layer.Add((new Face{Center=center/points.Length,Corners=points,Material=type},type));
     }
-    public static void Shore(List<(Face,Surface)> layer,Face ground,float level,float low,float high) {
+    public static void Shore(List<(Face,Surface)> layer,Face ground,(float level,float bottom) water,float low,float high) {
         float min=ground.Center.Z,max=min;
         foreach(var v in ground.Corners){min=Math.Min(min,v.Z);max=Math.Max(max,v.Z);}
-        float bottom=Math.Max(low,level-Shallow);
+        float level=water.level,bottom=Math.Max(low,water.bottom);
         if(max<bottom)return;
         if(min>=level){layer.Add((ground,ground.Material));return;}
         if(min>=bottom && max<=level){layer.Add((ground,Surface.Water));return;}

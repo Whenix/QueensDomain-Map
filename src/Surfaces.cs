@@ -21,7 +21,7 @@ sealed partial class WorldLoader {
     void ReadSurfaces(IGameAssets pak,Dictionary<string,V> placements,byte[] collision) {
         var cache=new Dictionary<string,Surface>();
         V waterOffset=V.Zero;
-        bool placed=false,ocean=false;
+        bool placed=false,ocean=false,forest=false;
         var cells=new Dictionary<(int,int),List<int>>();
         var gap=Enumerable.Repeat(.68f,Ground.Count).ToArray();
         int Cell(float v)=>(int)Math.Floor(v/2.5f);
@@ -37,7 +37,7 @@ sealed partial class WorldLoader {
             // Water is a separate layer. Never bake its colour into the floor or adjacent vertices.
             if(material==Surface.Water) {
                 if(placed && n.Z>0 && n.Z*n.Z>=.95f*n.LengthSquared())
-                    Water.Add(a+waterOffset,b+waterOffset,c+waterOffset,ocean);
+                    Water.Add(a+waterOffset,b+waterOffset,c+waterOffset,ocean,forest);
                 return;
             }
             int left=Cell(Math.Min(a.X,Math.Min(b.X,c.X))),right=Cell(Math.Max(a.X,Math.Max(b.X,c.X)));
@@ -71,6 +71,7 @@ sealed partial class WorldLoader {
             int length=pak.Length(file);
             if(length<28 || (!placed && length<22000))continue;
             ocean=id=="RuinsLevel_00_Part_00_water";
+            forest=id=="SZ_Part_S1_00_Water_01_SM";
             string header=Path.ChangeExtension(file,"uasset");
             if(!pak.Has(header) || file.Contains("/Intro/") || file.Contains("PPC") || file.Contains("_Sky_"))continue;
             try {

@@ -49,18 +49,18 @@ sealed class MapArt : IDisposable {
     public float Upper=>Mini || Depth==null?World.Water.Ceiling(FloorZ):Depth.High==Depth.Max?float.MaxValue:Depth.High;
     public float FocusZ=>Math.Max(Lower,Math.Min(Upper,FloorZ));
     bool VisibleAt(V p)=>p.Z>=Lower && p.Z<=Upper && Floors.Visible(p.Z-FocusZ,LimitToFloor) &&
-        (p.Z+WaterMap.Shallow>=waterRange.top || p.Z+WaterMap.Shallow>=WaterAt(p));
-    float WaterAt(V p)=>World.Water.At(p,waterRange.bottom,waterRange.top);
+        (p.Z+WaterMap.Shallow>=waterRange.top || p.Z>=WaterAt(p).bottom);
+    (float level,float bottom) WaterAt(V p)=>World.Water.ColumnAt(p,waterRange.bottom,waterRange.top);
     public V? Target(Point pixel) {
         var mark=Hit(pixel);
         if(mark!=null)return mark.Point;
         var p=Position(pixel);
-        float water=WaterAt(p);
-        if(water!=float.MinValue) {
+        var water=WaterAt(p);
+        if(water.level!=float.MinValue) {
             var face=Route.SurfaceAt(p,LimitToFloor,Lower,Upper);
             if(face==null)return null;
             float floor=WaterMap.HeightAt(face,p);
-            if(floor<water-WaterMap.Shallow || !Floors.Visible(floor-FocusZ,LimitToFloor))return null;
+            if(floor<water.bottom || !Floors.Visible(floor-FocusZ,LimitToFloor))return null;
             return new V(p.X,p.Y,floor);
         }
         var target=Route.Snap(p,LimitToFloor,Lower,Upper);
@@ -332,10 +332,10 @@ sealed class MapArt : IDisposable {
             }
             var layer=layers[TerrainInk.Depth(f.Center.Z-focus,LimitToFloor)];
             if(f.Center.Z<=waterRange.top || (walkable && Crosses(f,waterRange.top))) {
-                float water=WaterAt(f.Center);
-                if(water!=float.MinValue) {
+                var water=WaterAt(f.Center);
+                if(water.level!=float.MinValue) {
                     if(walkable){WaterMap.Shore(layer,f,water,low,high);return;}
-                    if(f.Center.Z<water-WaterMap.Shallow)return;
+                    if(f.Center.Z<water.bottom)return;
                 }
             }
             layer.Add((f,f.Material));
