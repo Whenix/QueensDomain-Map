@@ -7,6 +7,7 @@ using System.Drawing.Drawing2D;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Threading;
+using Stopwatch=System.Diagnostics.Stopwatch;
 using static QueensMap.MapArt;
 namespace QueensMap {
 using V=Vector3;
@@ -73,9 +74,22 @@ sealed class Overlay:Form {
         if(redraw)Invalidate();
     }
     Bitmap buffer;
+    readonly double[] drawMs=new double[128];
+    int draws,over20,tileFrames,points;
+    public bool TimingsReady=>draws==drawMs.Length;
+    public string TakeTimings() {
+        if(draws==0)return "";
+        Array.Sort(drawMs,0,draws);
+        double median=(drawMs[(draws-1)/2]+drawMs[draws/2])/2;
+        double p95=drawMs[(int)Math.Ceiling(draws*.95)-1];
+        var text=FormattableString.Invariant($" miniDraws={draws} medianMs={median:F2} p95Ms={p95:F2} maxMs={drawMs[draws-1]:F2} over20ms={over20} tileFrames={tileFrames} trailPoints={points}");
+        draws=over20=tileFrames=0;
+        return text;
+    }
     protected override void OnPaintBackground(PaintEventArgs e) {}
     protected override void OnPaint(PaintEventArgs e) {
         if(Art.Player==null || Width<1)return;
+        long start=Stopwatch.GetTimestamp();
         if(buffer==null || buffer.Width!=Width*2) {
             buffer?.Dispose();buffer=new Bitmap(Width*2,Height*2);
         }
@@ -83,6 +97,14 @@ sealed class Overlay:Form {
         e.Graphics.InterpolationMode=InterpolationMode.Bilinear;
         e.Graphics.PixelOffsetMode=PixelOffsetMode.Half;
         e.Graphics.DrawImage(buffer,ClientRectangle);
+        // Time the real overlay including downsampling. Keep disk I/O out of the paint callback.
+        if(!TimingsReady) {
+            double elapsed=(Stopwatch.GetTimestamp()-start)*1000.0/Stopwatch.Frequency;
+            drawMs[draws++]=elapsed;
+            if(elapsed>20)over20++;
+            if(Art.TilesPainted>0)tileFrames++;
+            points=Art.Trail.Available && Art.Trail.Keep?Art.Trail.Samples.Count:Art.Trail.Recent.Count;
+        }
     }
     protected override void Dispose(bool disposing) {
         if(disposing){buffer?.Dispose();Art.Dispose();}
@@ -604,13 +626,14 @@ sealed class Explorer:Form {
     void Report(bool gameFocused,Pose player) {
         string identity=player==null?"offline":player.Save.slot==null?"legacy":player.Save.slot<0?"unknown":"known";
         string state=$"connected={player!=null} gameFocus={gameFocused} paused={player?.Menu==true} mini={overlay.Visible} map={Visible} keyConflict={anyFailed} lootSync={session.State.Connected} slot={identity} save={session.Issue} bound={session.State.Disk!=null} mapLimits={world.Limits}";
-        if(state==previous)return;
+        if(state==previous && !overlay.TimingsReady)return;
+        string timings=overlay.TakeTimings();
         try {
             string dir=trail.DirectoryPath;
             Directory.CreateDirectory(dir);
             string path=Path.Combine(dir,"status.log");
             using(var log=new StreamWriter(path,previous!=null && new FileInfo(path).Exists && new FileInfo(path).Length<65536))
-                log.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff")+" "+state);
+                log.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff")+" "+state+timings);
         } catch(IOException){}catch(UnauthorizedAccessException){}
         previous=state;
     }

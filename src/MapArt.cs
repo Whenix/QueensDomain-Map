@@ -88,6 +88,7 @@ sealed class MapArt : IDisposable {
     int[] rows;
     Bitmap backdrop,trailLayer;
     TrailTiles miniTrail;
+    public int TilesPainted {get;private set;}
     const int ParallelTrailPoints=8192;
     int cachedCount,cachedRevision,panMargin;
     float checkedFloor,safeDelta;
@@ -189,6 +190,7 @@ sealed class MapArt : IDisposable {
         int dx=(int)Math.Round((trailAnchor.X-Center.X)*Scale*2);
         int dy=(int)Math.Round((trailAnchor.Y-Center.Y)*Scale*2);
         int count=miniTrail.Plan(dx,dy);
+        TilesPainted=count;
         if(count==0)return PrepareBackdrop(floorChanged,false);
         // Each worker writes a separate bitmap. Only the caller composites the finished layers.
         Point offset=default;
@@ -705,6 +707,7 @@ sealed class MapArt : IDisposable {
         }
     }
     public void Draw(Graphics g,Size size) {
+        TilesPainted=0;
         Size=size;int start=0;
         if(Mini)miniLow=Route.WaterBelow(new V(Player.Point.X,Player.Point.Y,FloorZ));
         // Changing either world-view handle must not put the ocean over the underground map.
