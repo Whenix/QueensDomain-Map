@@ -5,6 +5,8 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
 namespace QueensMap {
 using V=Vector3;
 // Both maps share these values. Center, zoom, height and bitmap caches belong to each camera.
@@ -74,20 +76,34 @@ sealed class MapArt : IDisposable {
     readonly HashSet<string> areas=new HashSet<string>();
     readonly PointF[] stroke=new PointF[256];
     readonly List<PointF> simplified=new List<PointF>(256);
-    readonly List<(Face face,Surface paint)>[] layers=Enumerable.Range(0,TerrainInk.Steps+1).Select(i=>new List<(Face,Surface)>()).ToArray();
-    readonly PointF[][] shapes=Enumerable.Range(0,7).Select(n=>new PointF[n]).ToArray();
-    readonly TerrainInk terrain=new TerrainInk();
+    sealed class Band : IDisposable {
+        public readonly TerrainInk Ink=new TerrainInk();
+        public readonly List<(Face face,Surface paint)>[] Layers=Enumerable.Range(0,TerrainInk.Steps+1).Select(i=>new List<(Face,Surface)>()).ToArray();
+        public readonly PointF[][] Shapes=Enumerable.Range(0,7).Select(n=>new PointF[n]).ToArray();
+        public Bitmap Image;
+        public void Dispose(){Image?.Dispose();Image=null;Ink.Dispose();}
+    }
+    readonly Band[] bands;
+    readonly int[] cuts;
+    int[] rows;
     Bitmap backdrop,trailLayer;
-    int cachedCount,cachedRevision;
+    int cachedCount,cachedRevision,panMargin;
     float checkedFloor,safeDelta;
     V anchor,trailAnchor;
     float lastFloor,lastScale,lastLower,lastUpper;
     bool lastMode,lastWorld;
-    public void Dispose(){backdrop?.Dispose();trailLayer?.Dispose();backdrop=trailLayer=null;cachedCount=0;}
+    public void Dispose(){
+        backdrop?.Dispose();trailLayer?.Dispose();backdrop=trailLayer=null;cachedCount=0;
+        foreach(var band in bands)band.Dispose();
+    }
     public MapArt(World w,Trail trail,Route route,bool mini,MapViewState view=null) {
         World=w;Trail=trail;Route=route;Mini=mini;
         View=view??new MapViewState(new PlayerProgress());
+        int count=mini?1:Math.Min(4,Math.Max(1,Environment.ProcessorCount/2));
+        bands=Enumerable.Range(0,count).Select(i=>new Band()).ToArray();
+        cuts=new int[count+1];
     }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public PointF Screen(V p)=>new PointF(Size.Width*.5f+(p.X-Center.X)*Scale, Size.Height*.5f+(p.Y-Center.Y)*Scale);
     public V Position(Point p)=>new V((p.X-Size.Width*.5f)/Scale+Center.X,(p.Y-Size.Height*.5f)/Scale+Center.Y,FocusZ);
     bool Inside(PointF p,int margin=0)=>p.X>=-margin && p.Y>=-margin && p.X<=Size.Width+margin && p.Y<=Size.Height+margin;
@@ -115,6 +131,7 @@ sealed class MapArt : IDisposable {
         int added=Trail.Samples.Count-cachedCount;
         if(cachedCount==0 || cachedRevision!=Trail.Revision || added<0 || added>=256)return false;
         if(!floorChanged)return true;
+        if(!Mini)return false;
         if(lastMode==ThisFloorOnly && Math.Abs(FloorZ-checkedFloor)<safeDelta)return true;
         // Until the nearest height threshold is crossed, every cached segment keeps its style.
         float margin=float.MaxValue;
@@ -129,26 +146,29 @@ sealed class MapArt : IDisposable {
         checkedFloor=FloorZ;safeDelta=margin;
         return true;
     }
-    // Keep the larger margin for long trails independent of terrain redraws on slopes.
+    // Only the moving minimap needs a separate, wider trail layer on slopes.
     int CachedGround(Graphics g,bool cacheTrail) {
         bool waterChanged=lastLower!=Lower || lastWater!=waterRange;
         bool floorChanged=waterChanged || lastUpper!=Upper || lastFloor!=FloorZ || lastMode!=LimitToFloor || lastWorld!=WorldView;
         var state=g.Save();
         try {
             g.ResetTransform();
-            DrawLayer(g,ref backdrop,ref anchor,Mini?32:96,floorChanged,false);
-            if(cacheTrail) {
-                bool redraw=waterChanged || !TrailMatches(floorChanged);
-                DrawLayer(g,ref trailLayer,ref trailAnchor,Math.Max(32,Size.Width/4),redraw,true);
+            bool redrawTrail=cacheTrail?waterChanged || !TrailMatches(floorChanged):cachedCount!=0;
+            g.CompositingMode=CompositingMode.SourceCopy;
+            DrawLayer(g,ref backdrop,ref anchor,Mini?32:96,floorChanged || (!Mini && redrawTrail),ground:true,trail:!Mini && cacheTrail);
+            if(Mini && cacheTrail) {
+                g.CompositingMode=CompositingMode.SourceOver;
+                DrawLayer(g,ref trailLayer,ref trailAnchor,Math.Max(32,Size.Width/4),redrawTrail,ground:false,trail:true);
             } else if(trailLayer!=null) {
-                trailLayer.Dispose();trailLayer=null;cachedCount=0;
+                trailLayer.Dispose();trailLayer=null;
             }
+            if(!cacheTrail)cachedCount=0;
         } finally {g.Restore(state);}
         lastScale=Scale;lastFloor=FloorZ;lastMode=LimitToFloor;lastWorld=WorldView;
         lastLower=Lower;lastUpper=Upper;lastWater=waterRange;
         return cacheTrail?cachedCount-1:0;
     }
-    void DrawLayer(Graphics g,ref Bitmap layer,ref V origin,int margin,bool redraw,bool trail) {
+    void DrawLayer(Graphics g,ref Bitmap layer,ref V origin,int margin,bool redraw,bool ground,bool trail) {
         int factor=Mini?2:1;
         var padded=new Size(Size.Width+2*margin,Size.Height+2*margin);
         int width=padded.Width*factor,height=padded.Height*factor;
@@ -159,34 +179,100 @@ sealed class MapArt : IDisposable {
         }
         int dx=(int)Math.Round((origin.X-Center.X)*Scale*factor);
         int dy=(int)Math.Round((origin.Y-Center.Y)*Scale*factor);
-        if(redraw || lastScale!=Scale || Math.Abs(dx)>margin*factor || Math.Abs(dy)>margin*factor) {
-            origin=Center;dx=dy=0;
+        redraw|=lastScale!=Scale;
+        int limit=Mini?margin*factor:panMargin;
+        if(redraw || Math.Abs(dx)>limit || Math.Abs(dy)>limit) {
+            // Reuse the bitmap across zooms. Fill its full border only once the user pans.
+            if(!Mini)panMargin=redraw?(Scale<2?24:48):margin;
             var size=Size;
             Size=padded;
             try {
                 using(var ink=Graphics.FromImage(layer)) {
                     ink.ScaleTransform(factor,factor);
+                    int inset=Mini?0:margin-panMargin;
+                    if(ground)DrawGround(ink,inset);
                     if(trail) {
-                        ink.Clear(Color.Transparent);
-                        Lines(ink,Trail.Samples,false);
+                        if(ground)ink.SmoothingMode=SmoothingMode.AntiAlias;
+                        else ink.Clear(Color.Transparent);
+                        Lines(ink,Trail.Samples,false,inset:inset);
                         cachedCount=Trail.Samples.Count;cachedRevision=Trail.Revision;safeDelta=0;
-                    } else Ground(ink);
+                    }
                 }
             } finally {Size=size;}
+            origin=Center;dx=dy=0;
         }
         g.DrawImageUnscaled(layer,dx-factor*margin,dy-factor*margin);
     }
-    void Ground(Graphics g) {
+    // Split wide views by face count. Equal heights can leave most workers drawing empty sea.
+    void SplitBands(int inset) {
+        for(int i=0;i<=bands.Length;i++)cuts[i]=Size.Height*i/bands.Length;
+        float half=(Size.Width*.5f-inset)/Scale;
+        if(!World.FullScan(half,(Size.Height*.5f-inset)/Scale))return;
+        if(rows==null || rows.Length!=Size.Height)rows=new int[Size.Height];
+        else Array.Clear(rows,0,rows.Length);
+        float left=Center.X-half,right=Center.X+half,low=Lower,high=Upper;
+        int total=0;
+        foreach(var b in World.Batches) {
+            if(b.max.X<left || b.min.X>right || b.max.Z<low || b.min.Z>high)continue;
+            int y=(int)(Size.Height*.5f+((b.min.Y+b.max.Y)*.5f-Center.Y)*Scale);
+            if(y<inset || y>=Size.Height-inset)continue;
+            rows[y]+=b.end-b.start;total+=b.end-b.start;
+        }
+        if(total==0)return;
+        int sum=0,row=0;
+        for(int i=1;i<bands.Length;i++) {
+            while(row<rows.Length && sum<total*i/bands.Length)sum+=rows[row++];
+            cuts[i]=Math.Min(Size.Height-bands.Length+i,Math.Max(cuts[i-1]+1,row));
+        }
+    }
+    void DrawGround(Graphics g,int inset) {
+        // When the strips overlap most of their neighbours a single pass is cheaper.
+        if(Mini || bands.Length==1 || Size.Height-2*inset<bands.Length*Math.Max(1,2*World.MaxFaceSpanY*Scale)) {
+            Ground(g,bands[0],inset,0,Size.Height);
+            return;
+        }
+        SplitBands(inset);
+        // Each strip has its own GDI objects. Keep the same projection and paint order across seams.
+        Parallel.For(0,bands.Length,i=>{
+            var band=bands[i];
+            int height=cuts[i+1]-cuts[i];
+            // Reuse nearby sizes while dragging, but release oversized strips after a large shift.
+            int capacity=(height+31)/32*32;
+            if(band.Image==null || band.Image.Width!=Size.Width || band.Image.Height<height || band.Image.Height>2*capacity) {
+                band.Image?.Dispose();
+                band.Image=new Bitmap(Size.Width,capacity,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            }
+            using(var part=Graphics.FromImage(band.Image))Ground(part,band,inset,cuts[i],cuts[i+1]);
+        });
+        g.CompositingMode=CompositingMode.SourceCopy;
+        for(int i=0;i<bands.Length;i++)
+            g.DrawImageUnscaledAndClipped(bands[i].Image,new Rectangle(0,cuts[i],Size.Width,cuts[i+1]-cuts[i]));
+        g.CompositingMode=CompositingMode.SourceOver;
+    }
+    void Ground(Graphics g,Band band,int inset,int top,int bottom) {
+        var layers=band.Layers;var terrain=band.Ink;
         g.Clear(Sea);
         g.SmoothingMode=SmoothingMode.None;
         foreach(var layer in layers)layer.Clear();
-        float w=Size.Width*.5f/Scale,h=Size.Height*.5f/Scale;
+        float w=(Size.Width*.5f-inset)/Scale,h=(Size.Height*.5f-inset)/Scale;
         bool detail=Scale>TerrainInk.DetailZoom;
         float low=Lower,high=Upper,focus=FocusZ;
+        float pad=2/Scale,xLimit=w+pad;
+        float first=Center.Y+(Math.Max(inset,top)-Size.Height*.5f)/Scale-pad;
+        float last=Center.Y+(Math.Min(Size.Height-inset,bottom)-Size.Height*.5f)/Scale+pad;
+        if(first>=last)return;
+        var middle=new V(Center.X,(first+last)*.5f,Center.Z);
         if(waterRange.top!=float.MinValue)
-            World.Water.Collect(layers[TerrainInk.Steps],Center,w,h,waterRange.bottom,waterRange.top);
+            World.Water.Collect(layers[TerrainInk.Steps],middle,w,(last-first)*.5f,waterRange.bottom,waterRange.top);
+        float from=first-World.MaxFaceSpanY,to=last+World.MaxFaceSpanY;
         void Add(Face f,bool walkable) {
+            if(f.Center.Y<from || f.Center.Y>to)return;
             if(f.Center.Z<low || f.Center.Z>high)return;
+            if(Math.Abs(f.Center.X-Center.X)>xLimit || f.Center.Y<first || f.Center.Y>last) {
+                var min=f.Center;var max=f.Center;
+                foreach(var v in f.Corners){min=V.Min(min,v);max=V.Max(max,v);}
+                if(max.X<Center.X-xLimit || min.X>Center.X+xLimit || max.Y<first || min.Y>last)return;
+            }
             var layer=layers[TerrainInk.Depth(f.Center.Z-focus,LimitToFloor)];
             if(f.Center.Z<=waterRange.top || (walkable && Crosses(f,waterRange.top))) {
                 float water=WaterAt(f.Center);
@@ -202,30 +288,48 @@ sealed class MapArt : IDisposable {
             foreach(var v in f.Corners)if(v.Z<z)return true;
             return false;
         }
-        foreach(var f in World.NearMetal(Center.X,Center.Y,w,h))Add(f,false);
-        foreach(int i in World.Near(Center.X,Center.Y,w,h))Add(World.Ground[i],true);
+        // Full scans and spatial queries have different tie orders. Decide for the whole frame.
+        if(World.FullScan(w,h)) {
+            foreach(var b in World.Batches) {
+                if(b.max.Y<first || b.min.Y>last || b.max.Z<low || b.min.Z>high ||
+                   b.max.X<Center.X-xLimit || b.min.X>Center.X+xLimit)continue;
+                bool walkable=b.faces==World.Ground;
+                for(int i=b.start;i<b.end;i++)Add(b.faces[i],walkable);
+            }
+        } else {
+            float half=Math.Min(h,(to-from)*.5f);
+            float y=half<h?middle.Y:Center.Y;
+            foreach(var f in World.NearMetal(Center.X,y,w,half))Add(f,false);
+            foreach(int i in World.Near(Center.X,y,w,half))Add(World.Ground[i],true);
+        }
         int Shade(Face f,int k)=>f.Material==Surface.DeepWater?TerrainInk.Depth(f.Center.Z-focus,LimitToFloor):k;
         // Keep distant regions legible in the world view without changing which floor is on top.
         int shadeLimit=FloorZ<low || FloorZ>high?32:
             WorldView?(int)Math.Min(TerrainInk.Steps,32*Math.Max(1,Math.Pow(Scale,4))):TerrainInk.Steps;
+        if(!Mini) {
+            int count=0;
+            foreach(var layer in layers)count+=layer.Count;
+            terrain.Reserve(count);
+        }
         using(var transform=g.Transform) {
             float scale=transform.Elements[0];
             for(int k=layers.Length-1;k>=0;k--)
-                foreach(var (f,paint) in layers[k])terrain.Add(this,f,paint,Shade(f,k),scale,focus,shadeLimit);
+                foreach(var (f,paint) in layers[k])terrain.Add(this,f,paint,Shade(f,k),scale,focus,shadeLimit,top);
         }
         bool filled=terrain.Paint(g);
         if(!detail && filled)return;
+        if(top!=0)g.TranslateTransform(0,-top);
         g.SmoothingMode=Mini?SmoothingMode.None:SmoothingMode.AntiAlias;
         for(int k=filled?TerrainInk.EdgeCount-1:layers.Length-1;k>=0;k--) {
             foreach(var (f,paint) in layers[k]) {
                 if(!filled) {
-                    var pts=shapes[f.Corners.Length];
+                    var pts=band.Shapes[f.Corners.Length];
                     for(int p=0;p<pts.Length;p++)pts[p]=Screen(f.Corners[p]);
                     using(var brush=new SolidBrush(TerrainInk.Fill(paint,Math.Min(Shade(f,k),shadeLimit))))g.FillPolygon(brush,pts);
                 }
                 if(!detail || f.Border==0 || k>=TerrainInk.EdgeCount)continue;
                 for(int p=0;p<f.Corners.Length;p++)
-                    if((f.Border&(1<<p))!=0)g.DrawLine(TerrainInk.Edge(k),Screen(f.Corners[p]),Screen(f.Corners[(p+1)%f.Corners.Length]));
+                    if((f.Border&(1<<p))!=0)g.DrawLine(terrain.Edge(k),Screen(f.Corners[p]),Screen(f.Corners[(p+1)%f.Corners.Length]));
             }
         }
     }
@@ -244,7 +348,7 @@ sealed class MapArt : IDisposable {
         if(split<0)simplified.Add(b);
         else {Simplify(first,split);Simplify(split,last);}
     }
-    void Lines(Graphics g,IReadOnlyList<V> points,bool route,int start=0) {
+    void Lines(Graphics g,IReadOnlyList<V> points,bool route,int start=0,int inset=0) {
         if(points.Count-start<2)return;
         using(var outline=new Pen(Color.FromArgb(179,Ink),route?5:4))
         using(var line=new Pen(route?Gold:Green,route?2.7f:2.1f))
@@ -265,14 +369,15 @@ sealed class MapArt : IDisposable {
                 else {g.DrawLines(outline,path);g.DrawLines(line,path);}
                 count=0;
             }
+            int min=inset-16,right=Size.Width-min,bottom=Size.Height-min;
             V last=points[start];var prev=Screen(last);
             int end=points.Count;
             for(int i=start+1;i<end;i++) {
                 V p=points[i];var at=Screen(p);
                 // Both endpoints can lie outside the viewport while the segment crosses it.
                 if(p==V.Zero || last==V.Zero ||
-                   (at.X< -16 && prev.X< -16) || (at.X>Size.Width+16 && prev.X>Size.Width+16) ||
-                   (at.Y< -16 && prev.Y< -16) || (at.Y>Size.Height+16 && prev.Y>Size.Height+16) ||
+                   (at.X<min && prev.X<min) || (at.X>right && prev.X>right) ||
+                   (at.Y<min && prev.Y<min) || (at.Y>bottom && prev.Y>bottom) ||
                    !VisibleAt(p) || (count==0 && !VisibleAt(last)))Flush();
                 else {
                     bool dim=Math.Abs(p.Z-FloorZ)>Floors.SameFloor || Math.Abs(last.Z-FloorZ)>Floors.SameFloor;
@@ -505,14 +610,17 @@ sealed class MapArt : IDisposable {
         waterRange=WorldView?(float.MaxValue,float.MinValue):
             World.Water.Range(Lower,Upper,FloorZ,Mini || Depth==null || Depth.Automatic);
         bool persistent=Trail.Available && Trail.Keep;
-        bool dense=Mini && persistent && Trail.Samples.Count>2048;
+        bool dense=persistent && Trail.Samples.Count>2048;
         using(var transform=g.Transform) {
-            if(Mini?transform.Elements[0]==2:transform.IsIdentity)start=CachedGround(g,dense);
-            else Ground(g);
+            // WinForms double buffering can report IsIdentity=false for an identity matrix.
+            var m=transform.Elements;
+            float factor=Mini?2:1;
+            if(m[0]==factor && m[3]==factor && m[1]==0 && m[2]==0 && m[4]==0 && m[5]==0)start=CachedGround(g,dense);
+            else Ground(g,bands[0],0,0,Size.Height);
         }
         g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
         if(persistent) {
-            if(dense)g.SmoothingMode=SmoothingMode.None;
+            if(Mini && dense)g.SmoothingMode=SmoothingMode.None;
             Lines(g,Trail.Samples,false,start);
             g.SmoothingMode=SmoothingMode.AntiAlias;
         }else RecentTrail(g,Environment.TickCount);

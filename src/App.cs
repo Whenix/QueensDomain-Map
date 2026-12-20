@@ -505,7 +505,7 @@ sealed class Explorer:Form {
             var active=GetForegroundWindow();
             if(active!=Handle && active!=game.Window)return;
             Expand();
-            updateMini=true;Sync();map.Invalidate();return;
+            Sync();return;
         }
         base.WndProc(ref msg);
     }

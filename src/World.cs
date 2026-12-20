@@ -44,6 +44,10 @@ sealed class World {
     public readonly MapLimit Limits;
     public readonly WaterMap Water;
     public readonly (V low,V high) Bounds;
+    public float MaxFaceSpanY {get;private set;}
+    // Consecutive faces only. Regrouping by spatial cell changes which equal-depth face wins.
+    internal readonly List<(V min,V max,IReadOnlyList<Face> faces,int start,int end)> Batches=
+        new List<(V,V,IReadOnlyList<Face>,int,int)>();
     public World(string path):this(WorldLoader.Open(path)) {}
     public World(WorldLoader data) {
         Ground=data.Ground.AsReadOnly();Marks=data.Marks.AsReadOnly();
@@ -58,8 +62,28 @@ sealed class World {
         var low=new V(float.MaxValue,float.MaxValue,0);
         var high=new V(float.MinValue,float.MinValue,0);
         void Include(V p){low=V.Min(low,p);high=V.Max(high,p);}
-        foreach(var face in Ground)foreach(var p in face.Corners)Include(p);
-        foreach(var face in MetalTops)foreach(var p in face.Corners)Include(new V(p.X,p.Y,face.Center.Z));
+        void Index(IReadOnlyList<Face> faces,bool platform) {
+            for(int i=0;i<faces.Count;) {
+                int start=i;
+                var origin=faces[i].Center;
+                var min=origin;var max=origin;
+                do {
+                    var face=faces[i++];
+                    float top=face.Center.Y,bottom=top;
+                    foreach(var p in face.Corners) {
+                        // Visibility uses the XY footprint and the centre height of each face.
+                        var projected=new V(p.X,p.Y,face.Center.Z);
+                        Include(platform?projected:p);
+                        min=V.Min(min,projected);max=V.Max(max,projected);
+                        top=Math.Min(top,p.Y);bottom=Math.Max(bottom,p.Y);
+                    }
+                    MaxFaceSpanY=Math.Max(MaxFaceSpanY,bottom-top);
+                } while(i<faces.Count && Math.Abs(faces[i].Center.Y-origin.Y)<10 && Math.Abs(faces[i].Center.X-origin.X)<10);
+                Batches.Add((min,max,faces,start,i));
+            }
+        }
+        foreach(var cell in metal.Values)Index(cell,true);
+        Index(Ground,false);
         foreach(var spot in Locations.Values)Include(spot.Point);
         foreach(var mark in Marks) {
             low.Z=Math.Min(low.Z,mark.Point.Z);
@@ -101,8 +125,9 @@ sealed class World {
     }
 
     public IEnumerable<Face> MetalTops=>metal.Values.SelectMany(group=>group);
+    public static bool FullScan(float halfWidth,float halfHeight)=>halfWidth>380 && halfHeight>380;
     public IEnumerable<Face> NearMetal(float x,float y,float halfWidth,float halfHeight) {
-        if(halfWidth>380 && halfHeight>380)return MetalTops;
+        if(FullScan(halfWidth,halfHeight))return MetalTops;
         return MetalCells(x,y,halfWidth,halfHeight);
     }
     IEnumerable<Face> MetalCells(float x,float y,float halfWidth,float halfHeight) {
@@ -113,7 +138,7 @@ sealed class World {
     }
 
     public IEnumerable<int> Near(float x,float y,float halfWidth,float halfHeight) {
-        if(halfWidth>380 && halfHeight>380) {
+        if(FullScan(halfWidth,halfHeight)) {
             for(int i=0;i<Ground.Count;i++)yield return i;
             yield break;
         }
