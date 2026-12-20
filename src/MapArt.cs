@@ -618,16 +618,20 @@ sealed class MapArt : IDisposable {
         foreach(var (p,m) in Hits) {
             float dz=m.Point.Z-FloorZ;
             bool landmark=m.Kind==Kind.Crystal || m.Kind==Kind.Gate || m.Kind==Kind.Pin || m is Passage;
-            bool showName=m.Kind==Kind.Npc?Scale>=3:m.IsLoot && Scale>3.3f && (m.Kind!=Kind.Item || Scale>7);
+            bool container=m.Kind==Kind.Chest || m.Kind==Kind.Secret;
+            bool showName=m.Kind==Kind.Npc?Scale>=3:m.Kind==Kind.Item && Scale>7;
             var arrow=dz>2.5f?"↑":dz< -2.5f?"↓":"";
-            if(!Mini && (landmark || (showName && dz>=-45))) {
+            if(!Mini && (landmark || container || (showName && dz>=-45))) {
                 string t=m.Kind==Kind.Secret && m.Contents!=null?"暗格":(detail ? m.Name : m.Area)??m.Name;
                 bool areaLabel=!detail && !string.IsNullOrEmpty(m.Area);
                 if(areaLabel && areas.Contains(t))continue;
                 if(detail && arrow!="" && !(m is Passage))t+=" "+arrow+Math.Abs(dz).ToString("F0")+"m";
                 var color=m.Kind==Kind.Item?ItemIcons.ColorOf(VisibleGroup(m)):Hue(m.Kind);
-                if(PlaceLabel(g,p,t,color) && areaLabel)areas.Add(t);
-            } else if(detail && arrow!="" && m.Kind!=Kind.Item && m.Kind!=Kind.Npc) Text(g,arrow,p.X,p.Y-15,White,Tiny,true);
+                bool placed=PlaceLabel(g,p,t,color);
+                if(placed && areaLabel)areas.Add(t);
+                if(placed || !container)continue;
+            }
+            if(detail && arrow!="" && m.Kind!=Kind.Item && m.Kind!=Kind.Npc) Text(g,arrow,p.X,p.Y-15,White,Tiny,true);
         }
         for(int i=Hits.Count-1;i>=0;i--) {
             var h=Hits[i];

@@ -4,8 +4,8 @@
 
 | 下载 | 适合谁 |
 | --- | --- |
-| **[全整合版 1.3.4](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.4/QueensMap-1.3.4.zip)**（约 149 MB） | 第一次安装，或不确定电脑上有没有装过运行库的玩家 |
-| **[仅插件版 1.3.4](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.4/QueensMap-1.3.4-Plugin.zip)**（约 99 KB） | 已装好 UE4SS 和运行库，或想给旧版补上更新工具的玩家 |
+| **[全整合版 1.3.5](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.5/QueensMap-1.3.5.zip)**（约 149 MB） | 第一次安装，或不确定电脑上有没有装过运行库的玩家 |
+| **[仅插件版 1.3.5](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.5/QueensMap-1.3.5-Plugin.zip)**（约 99 KB） | 已装好 UE4SS 和运行库，或想给旧版补上更新工具的玩家 |
 
 两个安装包都带有 **一键安装.cmd** 和 **一键更新.cmd**，选一个下载即可。
 
@@ -52,7 +52,7 @@ NPC 图标代表可能出现的位置，是否在场取决于剧情。
 
 ## 技术架构
 
-以下说明对应 [1.3.4 正式版](https://github.com/Whenix/QueensDomain-Map/releases/tag/v1.3.4)。
+以下说明对应 [1.3.5 正式版](https://github.com/Whenix/QueensDomain-Map/releases/tag/v1.3.5)。
 
 ```mermaid
 flowchart LR
