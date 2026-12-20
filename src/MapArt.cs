@@ -87,11 +87,12 @@ sealed class MapArt : IDisposable {
     readonly int[] cuts;
     int[] rows;
     Bitmap backdrop,trailLayer;
+    const int ParallelTrailPoints=8192;
     int cachedCount,cachedRevision,panMargin;
     float checkedFloor,safeDelta;
     V anchor,trailAnchor;
     float lastFloor,lastScale,lastLower,lastUpper;
-    bool lastMode,lastWorld;
+    bool lastMode,lastWorld,wholeTrail;
     public void Dispose(){
         backdrop?.Dispose();trailLayer?.Dispose();backdrop=trailLayer=null;cachedCount=0;
         foreach(var band in bands)band.Dispose();
@@ -145,7 +146,6 @@ sealed class MapArt : IDisposable {
         checkedFloor=FloorZ;safeDelta=margin;
         return true;
     }
-    // Only the moving minimap needs a separate, wider trail layer on slopes.
     int CachedGround(Graphics g,bool cacheTrail) {
         bool rangeChanged=lastLower!=Lower || lastUpper!=Upper || lastWater!=waterRange;
         bool floorChanged=rangeChanged || lastFloor!=FloorZ || lastMode!=LimitToFloor || lastWorld!=WorldView;
@@ -158,7 +158,7 @@ sealed class MapArt : IDisposable {
             if(Mini && cacheTrail) {
                 g.CompositingMode=CompositingMode.SourceOver;
                 DrawLayer(g,ref trailLayer,ref trailAnchor,Math.Max(32,Size.Width/4),redrawTrail,ground:false,trail:true);
-            } else if(trailLayer!=null) {
+            } else if(trailLayer!=null && (!cacheTrail || Trail.Samples.Count<ParallelTrailPoints)) {
                 trailLayer.Dispose();trailLayer=null;
             }
             if(!cacheTrail)cachedCount=0;
@@ -180,7 +180,8 @@ sealed class MapArt : IDisposable {
         int dy=(int)Math.Round((origin.Y-Center.Y)*Scale*factor);
         redraw|=lastScale!=Scale;
         int limit=Mini?margin*factor:panMargin;
-        if(redraw || Math.Abs(dx)>limit || Math.Abs(dy)>limit) {
+        bool outside=Math.Abs(dx)>limit || Math.Abs(dy)>limit;
+        if(redraw || (outside && (ground || !wholeTrail))) {
             // Reuse the bitmap across zooms. Fill its full border only once the user pans.
             if(!Mini)panMargin=redraw?(Scale<2?24:48):margin;
             var size=Size;
@@ -189,18 +190,40 @@ sealed class MapArt : IDisposable {
                 using(var ink=Graphics.FromImage(layer)) {
                     ink.ScaleTransform(factor,factor);
                     int inset=Mini?0:margin-panMargin;
-                    if(ground)DrawGround(ink,inset);
-                    if(trail) {
-                        if(ground)ink.SmoothingMode=SmoothingMode.AntiAlias;
-                        else ink.Clear(Color.Transparent);
-                        Lines(ink,Trail.Samples,false,inset:inset);
-                        cachedCount=Trail.Samples.Count;cachedRevision=Trail.Revision;safeDelta=0;
+                    if(ground && trail && Trail.Samples.Count>=ParallelTrailPoints) {
+                        DrawWithLongTrail(ink,inset,redraw);
+                    } else {
+                        if(ground)DrawGround(ink,inset);
+                        if(trail)PaintTrail(ink,!ground,inset);
                     }
                 }
             } finally {Size=size;}
             origin=Center;dx=dy=0;
         }
         g.DrawImageUnscaled(layer,dx-factor*margin,dy-factor*margin);
+    }
+    void PaintTrail(Graphics ink,bool transparent,int inset) {
+        if(!Mini)ink.SmoothingMode=SmoothingMode.AntiAlias;
+        if(transparent)ink.Clear(Color.Transparent);
+        // A complete prefix can scroll past the bitmap margin. New points are drawn separately.
+        bool complete=Lines(ink,Trail.Samples,false,inset:inset);
+        wholeTrail=transparent && complete;
+        cachedCount=Trail.Samples.Count;cachedRevision=Trail.Revision;safeDelta=0;
+    }
+    void DrawWithLongTrail(Graphics ink,int inset,bool redraw) {
+        if(!redraw && wholeTrail)DrawGround(ink,inset);
+        else Parallel.Invoke(()=>DrawGround(ink,inset),()=>{
+            if(trailLayer==null || trailLayer.Size!=Size) {
+                trailLayer?.Dispose();
+                trailLayer=new Bitmap(Size.Width,Size.Height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            }
+            using(var path=Graphics.FromImage(trailLayer))PaintTrail(path,true,inset);
+            trailAnchor=Center;
+        });
+        // Composite once per ground update.
+        int dx=(int)Math.Round((trailAnchor.X-Center.X)*Scale);
+        int dy=(int)Math.Round((trailAnchor.Y-Center.Y)*Scale);
+        ink.DrawImageUnscaled(trailLayer,dx,dy);
     }
     // Split wide views by face count. Equal heights can leave most workers drawing empty sea.
     void SplitBands(int inset) {
@@ -305,12 +328,14 @@ sealed class MapArt : IDisposable {
         // Keep distant regions legible in the world view without changing which floor is on top.
         int shadeLimit=FloorZ<low || FloorZ>high?32:
             WorldView?(int)Math.Min(TerrainInk.Steps,32*Math.Max(1,Math.Pow(Scale,4))):TerrainInk.Steps;
-        if(!Mini) {
-            int count=0;
-            foreach(var layer in layers)count+=layer.Count;
-            terrain.Reserve(count);
+        using(var transform=g.Transform) {
+            terrain.Begin(this,transform.Elements[0],top,shadeLimit);
+            if(!Mini) {
+                int count=0;
+                foreach(var layer in layers)count+=layer.Count;
+                terrain.Reserve(count,transform.IsIdentity?Size.Width:0,bottom-top);
+            }
         }
-        using(var transform=g.Transform)terrain.Begin(this,transform.Elements[0],top,shadeLimit);
         for(int k=layers.Length-1;k>=0;k--)
             foreach(var (f,paint) in layers[k])terrain.Add(f,paint,Shade(f,k));
         bool filled=terrain.Paint(g);
@@ -345,8 +370,8 @@ sealed class MapArt : IDisposable {
         if(split<0)simplified.Add(b);
         else {Simplify(first,split);Simplify(split,last);}
     }
-    void Lines(Graphics g,IReadOnlyList<V> points,bool route,int start=0,int inset=0) {
-        if(points.Count-start<2)return;
+    bool Lines(Graphics g,IReadOnlyList<V> points,bool route,int start=0,int inset=0) {
+        if(points.Count-start<2)return false;
         using(var outline=new Pen(Color.FromArgb(179,Ink),route?5:4))
         using(var line=new Pen(route?Gold:Green,route?2.7f:2.1f))
         using(var ghost=new Pen(route?Gold:Color.FromArgb(140,Green),1.5f){DashStyle=DashStyle.Dot}) {
@@ -366,11 +391,14 @@ sealed class MapArt : IDisposable {
                 else {g.DrawLines(outline,path);g.DrawLines(line,path);}
                 count=0;
             }
-            int min=inset-16,right=Size.Width-min,bottom=Size.Height-min;
+            const int padding=16;
+            int min=inset-padding,right=Size.Width-min,bottom=Size.Height-min;
             V last=points[start];var prev=Screen(last);
+            bool complete=!route && start==0 && (last==V.Zero || Inside(prev,-inset-padding));
             int end=points.Count;
             for(int i=start+1;i<end;i++) {
                 V p=points[i];var at=Screen(p);
+                if(complete && p!=V.Zero && !Inside(at,-inset-padding))complete=false;
                 // Both endpoints can lie outside the viewport while the segment crosses it.
                 if(p==V.Zero || last==V.Zero ||
                    (at.X<min && prev.X<min) || (at.X>right && prev.X>right) ||
@@ -386,6 +414,7 @@ sealed class MapArt : IDisposable {
                 prev=at;last=p;
             }
             Flush();
+            return complete;
         }
     }
     void RecentTrail(Graphics g,int now) {

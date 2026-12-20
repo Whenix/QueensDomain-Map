@@ -79,6 +79,7 @@ sealed class TerrainInk : IDisposable {
     struct Vertex {
         public int x,y;
         public ushort r,g,b,a;
+        public int Argb=>unchecked((int)0xff000000)|(r<<8)|g|(b>>8);
         public long Cross(Vertex a,Vertex b)=>(long)(a.x-x)*(b.y-y)-(long)(a.y-y)*(b.x-x);
         public void Tint(int rgb) {
             // GDI reads the high byte of each 16-bit channel.
@@ -89,6 +90,8 @@ sealed class TerrainInk : IDisposable {
     static extern bool GradientFill(IntPtr dc,Vertex[] vertices,int count,int[] triangles,int triangleCount,int mode);
     Vertex[] vertices=new Vertex[8192];
     int[] indices=new int[24576];
+    int[] pixels;
+    int width,height;
     int n,m;
     Vector3 origin;
     float halfWidth,halfHeight,zoom,scale,focus;
@@ -96,6 +99,7 @@ sealed class TerrainInk : IDisposable {
     bool only;
     // Each strip owns its ink. The camera and depth settings stay fixed until Paint.
     public void Begin(MapArt art,float scale,int top,int shadeLimit) {
+        width=0;
         origin=art.Center;zoom=art.Scale;
         halfWidth=art.Size.Width*.5f;halfHeight=art.Size.Height*.5f;
         focus=art.FocusZ;only=art.LimitToFloor;
@@ -108,9 +112,16 @@ sealed class TerrainInk : IDisposable {
         v.x=(int)Math.Round((halfWidth+(p.X-origin.X)*zoom)*scale);
         v.y=(int)Math.Round((halfHeight+(p.Y-origin.Y)*zoom)*scale)-top;
     }
-    // Start with one triangle per face and leave room for fans. Grow while the buffers
-    // are empty to avoid copying a partially drawn strip. Add still checks the actual size.
-    public void Reserve(int faces) {
+    public void Reserve(int faces,int w,int h) {
+        // Only dense strips save enough GDI work to cover a second bitmap pass.
+        if(w>0 && zoom<=DetailZoom && (long)faces*32>(long)w*h) {
+            width=w;height=h;
+            int capacity=checked(w*((h+31)/32*32));
+            if(pixels==null || pixels.Length<capacity || pixels.Length>capacity*2L)pixels=new int[capacity];
+            else Array.Clear(pixels,0,w*h);
+            return;
+        }
+        // Grow while the buffers are empty. Add still checks the actual fan size.
         if(vertices.Length<faces*3)vertices=new Vertex[faces*6];
         if(indices.Length<faces*3)indices=new int[faces*9];
     }
@@ -141,6 +152,17 @@ sealed class TerrainInk : IDisposable {
             vertices[start+i+1].Tint(c);
             if(c!=color)uniform=false;
         }
+        if(width!=0) {
+            int end=m;
+            m=firstIndex;
+            for(int k=firstIndex;k<end;k+=3) {
+                int i=indices[k+1],j=indices[k+2];
+                if(Rasterize(vertices[start],vertices[i],vertices[j]))continue;
+                indices[m++]=start;indices[m++]=i;indices[m++]=j;
+            }
+            if(m==firstIndex)n=start;
+            return;
+        }
         // Use a corner instead of the centre only if both fans keep the same winding after rounding.
         if(!uniform || (left && right) || m-firstIndex<=(length-2)*3)return;
         var first=vertices[start+1];
@@ -153,11 +175,64 @@ sealed class TerrainInk : IDisposable {
             indices[m++]=start+1;indices[m++]=i;indices[m++]=i+1;
         }
     }
+    // GDI samples integer positions and excludes the bottom and right edges.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static int Intersect(in Vertex a,in Vertex b,int y) {
+        if(y==a.y)return a.x;
+        int dy=b.y-a.y,dx=(b.x-a.x)*(y-a.y);
+        return a.x+(dx>0?(dx-1)/dy+1:dx/dy);
+    }
+    static int Edge(in Vertex a,in Vertex b,int x,int y)=>(b.x-a.x)*(y-a.y)-(b.y-a.y)*(x-a.x);
+    static int Blend(in Vertex a,in Vertex b,in Vertex c,int x,int y,int area) {
+        int u=Edge(b,c,x,y),v=Edge(c,a,x,y),w=area-u-v;
+        int r=(a.r*u+b.r*v+c.r*w)/area;
+        int g=(a.g*u+b.g*v+c.g*w)/area;
+        int blue=(a.b*u+b.b*v+c.b*w)/area;
+        return unchecked((int)0xff000000)|((r&0xff00)<<8)|(g&0xff00)|(blue>>8);
+    }
+    bool Rasterize(Vertex a,Vertex b,Vertex c) {
+        if(a.y>b.y)(a,b)=(b,a);
+        if(a.y>c.y)(a,c)=(c,a);
+        if(b.y>c.y)(b,c)=(c,b);
+        int first=Math.Max(0,a.y),last=Math.Min(height,c.y);
+        if(first>=last)return true;
+        int color=a.Argb;
+        bool uniform=b.Argb==color && c.Argb==color;
+        // Larger gradients can round differently in GDI. Clear their footprint so the
+        // native batch shows through, unless a later face covers it again.
+        bool native=!uniform && (c.y-a.y>5 || Math.Max(a.x,Math.Max(b.x,c.x))-Math.Min(a.x,Math.Min(b.x,c.x))>5);
+        if(native)color=0;
+        int area=Edge(a,b,c.x,c.y);
+        for(int y=first;y<last;y++) {
+            int left=Intersect(a,c,y),right=y<b.y?Intersect(a,b,y):Intersect(b,c,y);
+            if(left>right)(left,right)=(right,left);
+            left=Math.Max(0,left);right=Math.Min(width,right);
+            int row=y*width;
+            if(uniform || native) {
+                for(int x=left;x<right;x++)pixels[row+x]=color;
+            } else {
+                for(int x=left;x<right;x++)pixels[row+x]=Blend(a,b,c,x,y,area);
+            }
+        }
+        return !native;
+    }
+    void DrawPixels(Graphics g) {
+        var handle=GCHandle.Alloc(pixels,GCHandleType.Pinned);
+        try {
+            using(var image=new Bitmap(width,height,width*4,System.Drawing.Imaging.PixelFormat.Format32bppPArgb,handle.AddrOfPinnedObject()))
+                g.DrawImageUnscaled(image,0,0);
+        } finally {handle.Free();}
+    }
     public bool Paint(Graphics g) {
-        if(m==0){n=0;return true;}
-        IntPtr dc=g.GetHdc();
-        try {return GradientFill(dc,vertices,n,indices,m/3,2);}
-        finally {g.ReleaseHdc(dc);n=m=0;}
+        try {
+            if(m!=0) {
+                IntPtr dc=g.GetHdc();
+                try {if(!GradientFill(dc,vertices,n,indices,m/3,2))return false;}
+                finally {g.ReleaseHdc(dc);}
+            }
+            if(width!=0)DrawPixels(g);
+            return true;
+        } finally {n=m=0;}
     }
 }
 }
