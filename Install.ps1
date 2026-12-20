@@ -1,16 +1,20 @@
 ﻿#requires -Version 5.1
 [CmdletBinding(SupportsShouldProcess)]
-param([ValidateNotNullOrEmpty()][string]$GameDir)
+param([ValidateNotNullOrEmpty()][string]$GameDir, [switch]$Update)
 
 $ErrorActionPreference = 'Stop'
 $game = 'QueensDomain-Win64-Shipping'
-$full = [IO.Directory]::Exists("$PSScriptRoot\Win64")
+$full = !$Update -and [IO.Directory]::Exists("$PSScriptRoot\Win64")
+$action = if ($Update) { '更新' } else { '安装' }
+$repo = 'Whenix/QueensDomain-Map'
+$releases = "https://github.com/$repo/releases"
 $nl = [Environment]::NewLine
 $interactive = !$PSBoundParameters.ContainsKey('GameDir')
 trap {
     if (!$interactive) { throw $_.Exception }
     Write-Host $_.Exception.Message -ForegroundColor Yellow
-    Write-Host '如需手动安装，请打开同一目录里的「安装说明.txt」。'
+    if ($Update) { Write-Host "手动下载和安装说明见 $releases/latest" }
+    else { Write-Host '如需手动安装，请打开同一目录里的「安装说明.txt」。' }
     exit 1
 }
 
@@ -49,16 +53,22 @@ function Select-GameFolder {
     try {
         while ($true) {
             if ($folder) {
-                $message = "将 QueensMap 安装到以下目录吗？$nl$nl$folder$nl$nl"
-                $message += "已有 UE4SS 会保留，需要替换的文件会先备份。$nl选「否」手动选择目录，选「取消」退出。"
-                $answer = [Windows.Forms.MessageBox]::Show($message,'安装 QueensMap','YesNoCancel','Question')
+                if ($Update) {
+                    $message = "要检查并更新这里的 QueensMap 吗？$nl$nl$folder$nl$nl"
+                    $message += '有新版本时，会从 GitHub 下载并自动更新。替换前会备份旧文件。'
+                } else {
+                    $message = "将 QueensMap 安装到以下目录吗？$nl$nl$folder$nl$nl"
+                    $message += '已有 UE4SS 会保留，需要替换的文件会先备份。'
+                }
+                $message += "${nl}选「否」手动选择目录，选「取消」退出。"
+                $answer = [Windows.Forms.MessageBox]::Show($message,"$action QueensMap",'YesNoCancel','Question')
                 if ($answer -eq 'Yes') { return $folder }
                 if ($answer -eq 'Cancel') { return }
             }
             if ($picker.ShowDialog() -ne 'OK') { return }
             $folder = Find-GameFolder $picker.SelectedPath
             if (!$folder) {
-                [void][Windows.Forms.MessageBox]::Show("这里找不到 $game.exe。请选择游戏目录。",'安装 QueensMap')
+                [void][Windows.Forms.MessageBox]::Show("这里找不到 $game.exe。请选择游戏目录。","$action QueensMap")
             }
         }
     } finally { $picker.Dispose() }
@@ -72,7 +82,7 @@ function Get-TargetPath([string]$Relative) {
         $path = [IO.Path]::Combine($path,$part)
         if ((Test-Path -LiteralPath $path) -and
             ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint)) {
-            throw "发现链接，已停止安装。请手动检查 $path"
+            throw "发现链接，已停止$action。请手动检查 $path"
         }
     }
     return $path
@@ -88,6 +98,88 @@ function Add-InstallFile([string]$Relative,[string]$Source) {
     if ([IO.File]::Exists($target) -and
         [Linq.Enumerable]::SequenceEqual($data,[IO.File]::ReadAllBytes($target))) { return }
     $changes[$Relative] = $data
+}
+
+function Assert-GameClosed {
+    if (Get-Process -Name $game,'QueensMap' -ErrorAction SilentlyContinue) {
+        throw "请先退出《女王魔域》和 QueensMap，再双击一键$action。"
+    }
+}
+
+function Get-MapVersion([string]$Path) {
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+    if ($info.ProductName -ne 'QueensDomain-Map' -or $info.FileVersion -notmatch '^\d+\.\d+\.\d+\.\d+$') {
+        throw '无法确认 QueensMap.exe 的版本，已停止更新。'
+    }
+    return [version]$info.FileVersion
+}
+
+function Add-UpdateFiles([IO.Stream]$Stream,[version]$Latest) {
+    Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipArchive]::new($Stream,[IO.Compression.ZipArchiveMode]::Read)
+    try {
+        # Ignore bundled installers and activation flags. Commit the version-bearing EXE last.
+        foreach ($file in 'scripts\main.lua','QueensMap.exe') {
+            $entryName = 'QueensMap/' + $file.Replace('\','/')
+            $entries = @($zip.Entries | Where-Object { $_.FullName -ceq $entryName })
+            if ($entries.Count -ne 1 -or $entries[0].Length -le 0 -or $entries[0].Length -gt 10MB) {
+                throw "压缩包里的 $entryName 缺失、重复或大小异常，已停止更新。"
+            }
+            $temp = [IO.Path]::GetTempFileName()
+            try {
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0],$temp,$true)
+                if ($file -eq 'QueensMap.exe' -and (Get-MapVersion $temp) -ne $Latest) {
+                    throw '压缩包里的地图程序与发布版本不符，已停止更新。'
+                }
+                Add-InstallFile "$mod\$file" $temp
+            } finally { [IO.File]::Delete($temp) }
+        }
+    } finally { $zip.Dispose() }
+}
+
+function Add-OnlineUpdate {
+    $exe = Get-TargetPath "$mod\QueensMap.exe"
+    if (![IO.File]::Exists($exe)) { throw '这里还没有 QueensMap。请确认游戏目录，首次安装请使用一键安装。' }
+    $current = Get-MapVersion $exe
+    Write-Host "当前版本 $($current.ToString(3))，正在从 GitHub 检查更新…"
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        $api = "https://api.github.com/repos/$repo/releases/latest"
+        $release = Invoke-RestMethod -Uri $api -UseBasicParsing -UserAgent 'QueensMap-Updater' -MaximumRedirection 0 -TimeoutSec 20
+    } catch { throw '暂时无法从 GitHub 获取版本信息。请检查网络，稍后再试。' }
+    if ($release.draft -ne $false -or $release.prerelease -ne $false -or
+        $release.tag_name -cnotmatch '^v([0-9]+\.[0-9]+\.[0-9]+)$') {
+        throw '无法确认最新正式版的版本号，已停止更新。'
+    }
+    $number = $Matches[1]
+    $latest = [version]"$number.0"
+    if ($current -eq $latest) { Write-Host "已是最新版本 $number，无需更新。"; return }
+    if ($current -gt $latest) { Write-Host "本地版本比 GitHub 上的 $number 更新，已保留本地版本。"; return }
+
+    $name = "QueensMap-$number-Plugin.zip"
+    $url = "$releases/download/v$number/$name"
+    $assets = @($release.assets | Where-Object { $_.name -ceq $name })
+    if ($assets.Count -ne 1 -or $assets[0].state -ne 'uploaded' -or
+        $assets[0].browser_download_url -cne $url -or $assets[0].digest -notmatch '^sha256:[0-9a-f]{64}$' -or
+        $assets[0].size -le 0 -or $assets[0].size -gt 10MB) {
+        throw "找不到可验证的 $name，请稍后再试。"
+    }
+    Write-Host "正在下载 QueensMap $number 仅插件版…"
+    try {
+        $stream = (Invoke-WebRequest -Uri $url -UseBasicParsing -UserAgent 'QueensMap-Updater' -TimeoutSec 60).RawContentStream
+    } catch { throw '下载失败。请检查网络，稍后再试。' }
+    try {
+        $stream.Position = 0
+        if ($stream.Length -ne $assets[0].size -or
+            "sha256:$((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash)" -ne $assets[0].digest) {
+            throw '下载文件校验失败，原文件未改动。请稍后重试。'
+        }
+        $stream.Position = 0
+        Add-UpdateFiles $stream $latest
+    } finally { $stream.Dispose() }
+    Assert-GameClosed
+    if ((Get-MapVersion $exe) -ne $current) { throw '下载期间本地版本已变动，请重新检查更新。' }
+    return $number
 }
 
 function Enable-QueensMap {
@@ -114,12 +206,10 @@ if (!$interactive) {
     if (!$win64) { throw "找不到 $game.exe，请检查游戏目录。" }
 } else {
     $win64 = Select-GameFolder
-    if (!$win64) { Write-Host '已取消安装。'; return }
+    if (!$win64) { Write-Host "已取消$action。"; return }
 }
 
-if (Get-Process -Name $game,'QueensMap' -ErrorAction SilentlyContinue) {
-    throw '请先退出《女王魔域》和 QueensMap，再双击一键安装。'
-}
+Assert-GameClosed
 $changes = [ordered]@{}
 $mod = 'ue4ss\Mods\QueensMap'
 $helper = 'ue4ss\Mods\shared\UEHelpers\UEHelpers.lua'
@@ -133,20 +223,25 @@ if (!$existing) {
             'ue4ss\UE4SS_SDK_Backends\UE4SS.json','ue4ss\Mods\mods.txt') {
         Add-InstallFile $name "$PSScriptRoot\Win64\$name"
     }
-} else {
+} elseif (!$Update) {
     Enable-QueensMap
 }
 if (![IO.File]::Exists((Get-TargetPath $helper))) {
     if (!$full) { throw '缺少 UEHelpers，请使用全整合版补齐。已有的 UE4SS 和其他模组会保留。' }
     Add-InstallFile $helper "$PSScriptRoot\Win64\$helper"
 }
-$source = if ($full) { "$PSScriptRoot\Win64\$mod" } else { "$PSScriptRoot\QueensMap" }
-foreach ($name in 'QueensMap.exe','enabled.txt','scripts\main.lua') {
-    Add-InstallFile "$mod\$name" "$source\$name"
+if ($Update) {
+    $version = Add-OnlineUpdate
+    if (!$version) { return }
+} else {
+    $source = if ($full) { "$PSScriptRoot\Win64\$mod" } else { "$PSScriptRoot\QueensMap" }
+    foreach ($name in 'QueensMap.exe','enabled.txt','scripts\main.lua') {
+        Add-InstallFile "$mod\$name" "$source\$name"
+    }
+    if (!$existing) { Add-InstallFile 'dwmapi.dll' "$PSScriptRoot\Win64\dwmapi.dll" }
 }
-if (!$existing) { Add-InstallFile 'dwmapi.dll' "$PSScriptRoot\Win64\dwmapi.dll" }
 if (!$changes.Count) { Write-Host '已安装这一版 QueensMap，无需重复安装。'; return }
-if (!$PSCmdlet.ShouldProcess($win64,"安装 QueensMap，更新 $($changes.Count) 个文件")) { return }
+if (!$PSCmdlet.ShouldProcess($win64,"$action QueensMap，共 $($changes.Count) 个文件")) { return }
 
 # Stage each file beside its destination. ReplaceFile keeps the original in the backup.
 $id = [guid]::NewGuid().ToString('N')
@@ -196,7 +291,8 @@ try {
             [IO.Directory]::Delete($dir)
         }
     }
-    throw "安装失败，已尝试还原。请退出游戏并检查目录权限。$nl$reason"
+    throw "${action}失败，已尝试还原。请退出游戏并检查目录权限。$nl$reason"
 }
 if ([IO.Directory]::Exists($backup)) { Write-Host "原文件备份在 $backup" }
-Write-Host '安装完成。启动游戏并读档，按 M 打开大地图。'
+if ($Update) { Write-Host "已更新到 QueensMap $version，可以启动游戏了。" }
+else { Write-Host '安装完成。启动游戏并读档，按 M 打开大地图。' }

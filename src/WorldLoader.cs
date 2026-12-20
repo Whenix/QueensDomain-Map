@@ -98,6 +98,20 @@ sealed partial class WorldLoader {
                 catch(Exception e) when(ResourceError(e)) {Limits|=MapLimit.Landmarks;}
             }
         }
+        foreach(var passage in Marks.OfType<Passage>()) {
+            var exit=passage.To;
+            if(exit.Name==null) {
+                var near=Locations.Values.Where(m=>m.Kind==Kind.Crystal && m.Name!="晶石碑")
+                    .OrderBy(m=>V.DistanceSquared(m.Point,exit.Point)).FirstOrDefault();
+                if(near==null)exit.Name=$"回廊 ({exit.Point.X:F0}, {exit.Point.Y:F0})";
+                else {
+                    var d=exit.Point-near.Point;
+                    int octant=(int)Math.Round(Math.Atan2(d.Y,d.X)*4/Math.PI);
+                    exit.Name=near.Name+new[]{"东侧","东南","南侧","西南","西侧","西北","北侧","东北"}[octant&7];
+                }
+            }
+            passage.Name="往"+exit.Name;
+        }
         return placements;
         void ReadLandmarks(Level zone,string id) {
             string areaKey=id.Substring(0,3) switch {
@@ -125,6 +139,7 @@ sealed partial class WorldLoader {
                 }
                 Marks.Add(point);
             }
+            Marks.AddRange(zone.Passages(pak));
         }
     }
     static Dictionary<string,string> Translations(byte[] b) {
@@ -193,6 +208,49 @@ sealed partial class WorldLoader {
         }
         int Ref(int i,string prop) {
             int p=Field(i,prop,"ObjectProperty"); return p<0?0:BodyInt(p+25);
+        }
+        V Vector(int index,string key,V fallback=default) {
+            int p=Field(index,key,"StructProperty");
+            if(p<0 || BodyInt(p+16)!=12)return fallback;
+            p+=49;
+            return new V(BodyFloat(p),BodyFloat(p+4),BodyFloat(p+8));
+        }
+        public IEnumerable<Passage> Passages(IGameAssets pak) {
+            const string type="OW_TP_Building_00_BP_C";
+            if(!ids.ContainsKey(type))yield break;
+            var blueprint=new Level(pak,Content+"OtherWorld/OW_TP/OW_TP_Building_00_BP.uasset");
+            V Offset(string box) {
+                for(int i=1;i<=blueprint.count;i++) {
+                    if(blueprint.Name(i)!=box+"_GEN_VARIABLE")continue;
+                    var v=blueprint.Vector(i,"RelativeLocation");
+                    // The volume centre is above the corridor. Keep the floor height.
+                    if(v.X!=0 || v.Y!=0)return Project(v.X,v.Y,0);
+                }
+                throw new InvalidDataException("找不到传送回廊的入口或落点。");
+            }
+            var left=Offset("LeftHallDoorBox");
+            var right=Offset("RightHallDoorBox");
+            var crossing=Offset("TeleportBox");
+            var halls=new Dictionary<int,(Landmark crossing,V left,V right)>();
+            for(int i=1;i<=count;i++) {
+                if(Name(I(header,Obj(i)))!=type || Name(I(header,Obj(i)+12))!="PersistentLevel")continue;
+                int root=Ref(i,"RootComponent");
+                var pos=Vector(root,"RelativeLocation");
+                var origin=Project(pos.X,pos.Y,pos.Z);
+                var rotation=Vector(root,"RelativeRotation");
+                if(!Valid(origin) || Ref(root,"AttachParent")!=0 || rotation.X!=0 || rotation.Z!=0 ||
+                    Vector(root,"RelativeScale3D",V.One)!=V.One)continue;
+                var yaw=Matrix4x4.CreateRotationZ(rotation.Y*(float)(Math.PI/180));
+                V Place(V offset)=>origin+V.Transform(offset,yaw);
+                halls.Add(i,(new Landmark{Kind=Kind.Passage,Point=Place(crossing)},Place(left),Place(right)));
+            }
+            foreach(var hall in halls) {
+                var h=hall.Value;
+                if(halls.TryGetValue(Ref(hall.Key,"LeftDestination"),out var a))
+                    yield return new Passage{Kind=Kind.Passage,Point=h.left,From=h.crossing,To=a.crossing};
+                if(halls.TryGetValue(Ref(hall.Key,"RightDestination"),out var b))
+                    yield return new Passage{Kind=Kind.Passage,Point=h.right,From=h.crossing,To=b.crossing};
+            }
         }
         public string Text(string key,Dictionary<string,string> table,int index=1) {
             int p=Field(index,key,"TextProperty");

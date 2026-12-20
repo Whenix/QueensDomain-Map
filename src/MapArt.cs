@@ -14,7 +14,7 @@ sealed class MapViewState {
     public readonly PlayerProgress Progress;
     public readonly Floors Stack=new Floors();
     public Pose Player;
-    public bool Live,Loot,ThisFloorOnly;
+    public bool Live,ThisFloorOnly,MiniNoSpoilers;
     public ItemGroup Items;
     public MapViewState(PlayerProgress progress){Progress=progress;}
 }
@@ -36,19 +36,19 @@ sealed class MapArt : IDisposable {
     public Floors Stack=>View.Stack;
     public Pose Player {get=>View.Player;set=>View.Player=value;}
     public bool Live {get=>View.Live;set=>View.Live=value;}
-    public bool Loot {get=>View.Loot;set=>View.Loot=value;}
     public bool ThisFloorOnly {get=>View.ThisFloorOnly;set=>View.ThisFloorOnly=value;}
     public ItemGroup Items {get=>View.Items;set=>View.Items=value;}
     public float FloorZ;
     public DepthRange Depth;
+    public Passage PassagePreview;
     public bool WorldView;
     public bool LimitToFloor=>ThisFloorOnly && !WorldView;
     float miniLow=float.MinValue;
     (float bottom,float top) waterRange,lastWater;
     public float Lower=>Mini?miniLow:Depth==null || Depth.Low==Depth.Min?float.MinValue:Depth.Low;
-    public float Upper=>Mini || Depth==null || Depth.Automatic?FloorZ+Floors.Headroom:Depth.High==Depth.Max?float.MaxValue:Depth.High;
+    public float Upper=>Mini || Depth==null?World.Water.Ceiling(FloorZ):Depth.High==Depth.Max?float.MaxValue:Depth.High;
     public float FocusZ=>Math.Max(Lower,Math.Min(Upper,FloorZ));
-    bool VisibleAt(V p)=>p.Z>=Lower && p.Z<=Upper && (!LimitToFloor || Math.Abs(p.Z-FocusZ)<=Floors.SameFloor) &&
+    bool VisibleAt(V p)=>p.Z>=Lower && p.Z<=Upper && Floors.Visible(p.Z-FocusZ,LimitToFloor) &&
         (p.Z+WaterMap.Shallow>=waterRange.top || p.Z+WaterMap.Shallow>=WaterAt(p));
     float WaterAt(V p)=>World.Water.At(p,waterRange.bottom,waterRange.top);
     public V? Target(Point pixel) {
@@ -60,7 +60,7 @@ sealed class MapArt : IDisposable {
             var face=Route.SurfaceAt(p,LimitToFloor,Lower,Upper);
             if(face==null)return null;
             float floor=WaterMap.HeightAt(face,p);
-            if(floor<water-WaterMap.Shallow)return null;
+            if(floor<water-WaterMap.Shallow || !Floors.Visible(floor-FocusZ,LimitToFloor))return null;
             return new V(p.X,p.Y,floor);
         }
         var target=Route.Snap(p,LimitToFloor,Lower,Upper);
@@ -141,19 +141,18 @@ sealed class MapArt : IDisposable {
             float dz=p.Z-FloorZ;
             if(Floors.Layer(p.Z-lastFloor,lastMode)!=Floors.Layer(dz,ThisFloorOnly))return false;
             margin=Math.Min(margin,Math.Abs(Math.Abs(dz)-Floors.SameFloor));
-            if(!ThisFloorOnly)margin=Math.Min(margin,Math.Abs(dz-Floors.Headroom));
         }
         checkedFloor=FloorZ;safeDelta=margin;
         return true;
     }
     // Only the moving minimap needs a separate, wider trail layer on slopes.
     int CachedGround(Graphics g,bool cacheTrail) {
-        bool waterChanged=lastLower!=Lower || lastWater!=waterRange;
-        bool floorChanged=waterChanged || lastUpper!=Upper || lastFloor!=FloorZ || lastMode!=LimitToFloor || lastWorld!=WorldView;
+        bool rangeChanged=lastLower!=Lower || lastUpper!=Upper || lastWater!=waterRange;
+        bool floorChanged=rangeChanged || lastFloor!=FloorZ || lastMode!=LimitToFloor || lastWorld!=WorldView;
         var state=g.Save();
         try {
             g.ResetTransform();
-            bool redrawTrail=cacheTrail?waterChanged || !TrailMatches(floorChanged):cachedCount!=0;
+            bool redrawTrail=cacheTrail?rangeChanged || !TrailMatches(floorChanged):cachedCount!=0;
             g.CompositingMode=CompositingMode.SourceCopy;
             DrawLayer(g,ref backdrop,ref anchor,Mini?32:96,floorChanged || (!Mini && redrawTrail),ground:true,trail:!Mini && cacheTrail);
             if(Mini && cacheTrail) {
@@ -415,7 +414,10 @@ sealed class MapArt : IDisposable {
             }
         }
     }
-    public static Color Hue(Kind k)=>k==Kind.Npc?ItemIcons.ColorOf(ItemGroup.Npc):k==Kind.Gate?Jade:k==Kind.Crystal?CrystalBlue:k==Kind.Lift?White:k==Kind.Pin?Coral:Gold;
+    public static Color Hue(Kind k)=>k switch {
+        Kind.Npc=>ItemIcons.ColorOf(ItemGroup.Npc),Kind.Gate=>Jade,Kind.Crystal=>CrystalBlue,
+        Kind.Passage=>Purple,Kind.Lift=>White,Kind.Pin=>Coral,_=>Gold
+    };
     public static void Symbol(Graphics g,Kind kind,bool seen,float x,float y,float r){
         var c=Hue(kind);
         using(var back=new SolidBrush(Ink))
@@ -451,6 +453,13 @@ sealed class MapArt : IDisposable {
                         }
                     }
                     break;
+                case Kind.Passage:
+                    pen.LineJoin=LineJoin.Round;
+                    foreach(int d in new[]{1,-1}) {
+                        float dx=d*r*.85f,dy=d*r*.35f;
+                        g.DrawLines(pen,new[]{new PointF(x-dx,y-dy),new PointF(x+dx,y-dy),new PointF(x+dx*.4f,y-dy*2.4f)});
+                    }
+                    break;
                 case Kind.Lift:
                     foreach(int d in new[]{1,-1})g.DrawLines(pen,new[]{new PointF(x-r*.66f,y+d*r*.25f),new PointF(x,y+d*r*.88f),new PointF(x+r*.66f,y+d*r*.25f)});
                     break;
@@ -468,6 +477,37 @@ sealed class MapArt : IDisposable {
         foreach(var other in labels)if(rect.IntersectsWith(other))return true;
         return false;
     }
+    bool PlaceLabel(Graphics g,PointF p,string title,Color color,int gap=0) {
+        var size=g.MeasureString(title,Bold);
+        foreach(int offset in LabelOffsets) {
+            float y=p.Y+offset+Math.Sign(offset)*gap;
+            var rect=new RectangleF(p.X-size.Width*.5f-6,y-size.Height*.5f-3,size.Width+12,size.Height+6);
+            if(rect.Left<0 || rect.Right>Size.Width || rect.Top<0 || rect.Bottom>Size.Height || OverlapsLabel(rect))continue;
+            Text(g,title,p.X,y,color,Bold,true,size);labels.Add(rect);
+            return true;
+        }
+        return false;
+    }
+    void DrawPassage(Graphics g,Passage door) {
+        var a=Screen(door.From.Point);
+        var b=Screen(door.To.Point);
+        if(!Inside(b) || !VisibleAt(door.To.Point))return;
+        bool both=Inside(a) && VisibleAt(door.From.Point);
+        using(var outline=new Pen(Ink,5))
+        using(var ring=new Pen(Purple,2.5f)) {
+            void Mark(PointF p,string title) {
+                g.DrawEllipse(outline,p.X-12,p.Y-12,24,24);
+                g.DrawEllipse(ring,p.X-12,p.Y-12,24,24);
+                labels.Add(new RectangleF(p.X-14,p.Y-14,28,28));
+                PlaceLabel(g,p,title,Purple,4);
+            }
+            if(both) {
+                using(var link=new Pen(Purple,2){DashStyle=DashStyle.Dash})g.DrawLine(link,a,b);
+                Mark(a,"传送起点");
+            }
+            Mark(b,"传送落点");
+        }
+    }
     void Marks(Graphics g) {
         Hits.Clear();labels.Clear();areas.Clear();
         var player=Screen(Player.Point);
@@ -477,18 +517,29 @@ sealed class MapArt : IDisposable {
         float nearest=12*12;
         bool detail=Scale>TerrainInk.DetailZoom;
         float focus=FocusZ;
+        var selected=Mini && View.MiniNoSpoilers?ItemGroup.None:Items;
         foreach(var group in World.MarksByKind) {
-            if(group.Key==Kind.Npc && (Items&ItemGroup.Npc)==0)continue;
-            if(group.Key==Kind.Item && (Scale<1.6f || (Items&~ItemGroup.Npc)==0))continue;
-            if((group.Key==Kind.Chest || group.Key==Kind.Secret) && (!Loot || Scale<1.6f))continue;
-            foreach(var m in group)if(m.Kind!=Kind.Item || (m.Group&Items)!=0)Add(m);
+            // The doors are nine metres apart. Use their common crossing when the icons would overlap.
+            if(group.Key==Kind.Passage && Scale<2.25f) {
+                foreach(var hall in World.Crossings)Add(hall);
+                continue;
+            }
+            if(group.Key==Kind.Npc && (selected&ItemGroup.Npc)==0)continue;
+            if(group.Key==Kind.Item && (Scale<1.6f || (selected&ItemGroup.Loose)==0))continue;
+            if(group.Key==Kind.Chest && (Scale<1.6f || (selected&ItemGroup.Chest)==0))continue;
+            if(group.Key==Kind.Secret && (Scale<1.6f || (selected&ItemGroup.Secret)==0))continue;
+            foreach(var m in group)if(m.Kind!=Kind.Item || (m.Group&selected)!=0)Add(m);
         }
         if(Trail.Available)foreach(var pin in Trail.Pins)Add(pin);
+        if(PassagePreview!=null)DrawPassage(g,PassagePreview);
         void Add(Landmark m) {
             var p=Screen(m.Point);
             if(!Inside(p,5) || !VisibleAt(m.Point))return;
-            if(detail && m.Point.Z<focus-Floors.Headroom && m.Kind!=Kind.Pin &&
-               Route.SurfaceAt(new V(m.Point.X,m.Point.Y,focus),LimitToFloor,Lower,Upper)?.Center.Z>m.Point.Z+4)return;
+            float distance=Math.Abs(m.Point.Z-focus);
+            if(!WorldView && distance>Floors.Headroom && m.Kind!=Kind.Pin) {
+                var surface=Route.SurfaceAt(new V(m.Point.X,m.Point.Y,focus),LimitToFloor,Lower,Upper);
+                if(surface!=null && Math.Abs(surface.Center.Z-focus)+4<distance)return;
+            }
             if(m.IsLoot) {
                 if(!Progress.Remaining(m))return;
                 if(Mini && m.Kind!=Kind.Item && Math.Abs(m.Point.Z-FloorZ)<3.5f) {
@@ -500,29 +551,22 @@ sealed class MapArt : IDisposable {
             if(!Mini)labels.Add(new RectangleF(p.X-10,p.Y-10,20,20));
         }
         ItemGroup VisibleGroup(Landmark mark) {
-            var group=mark.Group&Items;
+            var group=mark.Group&selected;
             return (group&ItemGroup.Key)!=0?ItemGroup.Key:group;
         }
         foreach(var (p,m) in Hits) {
             float dz=m.Point.Z-FloorZ;
-            bool important=m.Kind==Kind.Crystal || m.Kind==Kind.Gate || m.Kind==Kind.Pin || (m.Kind==Kind.Npc && Scale>=3) ||
-                (m.IsLoot && Scale>3.3f && (m.Kind!=Kind.Item || Scale>7));
+            bool landmark=m.Kind==Kind.Crystal || m.Kind==Kind.Gate || m.Kind==Kind.Pin || m is Passage;
+            bool showName=m.Kind==Kind.Npc?Scale>=3:m.IsLoot && Scale>3.3f && (m.Kind!=Kind.Item || Scale>7);
             var arrow=dz>2.5f?"↑":dz< -2.5f?"↓":"";
-            if(!Mini && important && (!detail || dz>=-45 || m.Kind==Kind.Pin)) {
-                string t=m.Kind==Kind.Secret && m.Contents!=null?"暗格":(Scale<1.6f ? m.Area : m.Name)??m.Name;
-                bool areaLabel=Scale<1.6f && !string.IsNullOrEmpty(m.Area);
+            if(!Mini && (landmark || (showName && dz>=-45))) {
+                string t=m.Kind==Kind.Secret && m.Contents!=null?"暗格":(detail ? m.Name : m.Area)??m.Name;
+                bool areaLabel=!detail && !string.IsNullOrEmpty(m.Area);
                 if(areaLabel && areas.Contains(t))continue;
-                if(Scale>=1.6f && arrow!="")t+=" "+arrow+Math.Abs(dz).ToString("F0")+"m";
-                var size=g.MeasureString(t,Bold);
-                foreach(int offset in LabelOffsets) {
-                    var rect=new RectangleF(p.X-size.Width*.5f-6,p.Y+offset-size.Height*.5f-3,size.Width+12,size.Height+6);
-                    if(rect.Left<0 || rect.Right>Size.Width || rect.Top<0 || rect.Bottom>Size.Height || OverlapsLabel(rect))continue;
-                    var color=m.Kind==Kind.Item?ItemIcons.ColorOf(VisibleGroup(m)):Hue(m.Kind);
-                    Text(g,t,p.X,p.Y+offset,color,Bold,true,size);labels.Add(rect);
-                    if(areaLabel)areas.Add(t);
-                    break;
-                }
-            } else if(Scale>=1.6f && arrow!="" && m.Kind!=Kind.Item && m.Kind!=Kind.Npc) Text(g,arrow,p.X,p.Y-15,White,Tiny,true);
+                if(detail && arrow!="" && !(m is Passage))t+=" "+arrow+Math.Abs(dz).ToString("F0")+"m";
+                var color=m.Kind==Kind.Item?ItemIcons.ColorOf(VisibleGroup(m)):Hue(m.Kind);
+                if(PlaceLabel(g,p,t,color) && areaLabel)areas.Add(t);
+            } else if(detail && arrow!="" && m.Kind!=Kind.Item && m.Kind!=Kind.Npc) Text(g,arrow,p.X,p.Y-15,White,Tiny,true);
         }
         for(int i=Hits.Count-1;i>=0;i--) {
             var h=Hits[i];

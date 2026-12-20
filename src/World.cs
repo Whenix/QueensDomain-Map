@@ -8,9 +8,12 @@ using System.Collections.Generic;
 namespace QueensMap {
 using V = Vector3;
 
-enum Kind { Crystal, Gate, Lift, Npc, Chest, Secret, Pin, Item }
+enum Kind { Crystal, Gate, Passage, Lift, Npc, Chest, Secret, Pin, Item }
 [Flags]
-enum ItemGroup { None=0, Consumable=1, Weapon=2, Thrown=4, Accessory=8, Key=16, Treasure=32, Npc=64 }
+enum ItemGroup {
+    None=0, Consumable=1, Weapon=2, Thrown=4, Accessory=8, Key=16, Treasure=32, Npc=64, Chest=128, Secret=256,
+    Loose=Consumable|Weapon|Thrown|Accessory|Key|Treasure, Containers=Chest|Secret, All=Loose|Npc|Containers
+}
 class Landmark {
     public V Point;
     public Kind Kind;
@@ -19,6 +22,10 @@ class Landmark {
     public List<Landmark> Contents;
     public bool IsLoot=>Kind==Kind.Chest || Kind==Kind.Secret || Kind==Kind.Item;
     public string Title=>string.IsNullOrEmpty(Area)?Name:Area+" · "+Name;
+}
+// The two doors share a crossing, but lead to different buildings.
+sealed class Passage : Landmark {
+    public Landmark From,To;
 }
 class Face {
     public V[] Corners;
@@ -37,6 +44,7 @@ sealed class World {
     public readonly IReadOnlyList<Face> Ground;
     public readonly IReadOnlyList<Landmark> Marks;
     public readonly ILookup<Kind,Landmark> MarksByKind;
+    public readonly IReadOnlyList<Landmark> Crossings;
     public readonly IReadOnlyDictionary<string,Landmark> Locations;
     readonly Dictionary<(int,int),List<int>> blocks;
     readonly Dictionary<(int,int),List<Face>> metal;
@@ -52,6 +60,7 @@ sealed class World {
     public World(WorldLoader data) {
         Ground=data.Ground.AsReadOnly();Marks=data.Marks.AsReadOnly();
         MarksByKind=Marks.ToLookup(m=>m.Kind);
+        Crossings=MarksByKind[Kind.Passage].OfType<Passage>().Select(p=>p.From).Distinct().ToArray();
         Locations=new ReadOnlyDictionary<string,Landmark>(data.Locations);
         Water=data.Water;
         blocks=data.Blocks;metal=data.Metal;areaSamples=data.Areas;Limits=data.Limits;

@@ -36,7 +36,7 @@ sealed class DepthRange {
         if(!Automatic || Dragging)return;
         float bottom=route.WaterBelow(point);
         Low=(int)Math.Max(Min,Math.Min(Max-1,bottom));
-        High=(int)Math.Round(Math.Max(Low+1,Math.Min(Max,point.Z+Floors.Headroom)));
+        High=(int)Math.Max(Low+1,Math.Min(Max,route.World.Water.Ceiling(point.Z)));
     }
     public void Reset(){End();Automatic=true;wheelRemainder=0;Track(anchor);}
     public void ShowAll(){End();Automatic=false;wheelRemainder=0;Low=Min;High=Max;}

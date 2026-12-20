@@ -28,9 +28,10 @@ sealed class TerrainInk : IDisposable {
     public const int EdgeCount=24;
     readonly Pen[] edge=new Pen[EdgeCount];
     static readonly float[] light=new float[Steps+1];
-    static int Shade(Color color,float value) {
+    static int Shade(Color color,float value,bool deepWater=false) {
+        if(deepWater)value=Math.Max(.17f,value*value);
         int Mix(int a,int b)=>(int)Math.Round(a+(b-a)*value);
-        var bg=Color.FromArgb(23,44,60);
+        var bg=deepWater?MapArt.Sea:Color.FromArgb(23,44,60);
         return (255<<24) | (Mix(bg.R,color.R)<<16) | (Mix(bg.G,color.G)<<8) | Mix(bg.B,color.B);
     }
     static TerrainInk() {
@@ -38,9 +39,8 @@ sealed class TerrainInk : IDisposable {
             float metres=depth<=48?depth*.25f:depth-36;
             float value=light[depth]=.17f+.83f/(1+Math.Max(0,metres-3)*.115f);
             for(int s=0;s<colors.Length;s++) {
-                // Keep the landing distinguishable from empty space on long drops.
-                bool water=s==(int)Surface.Water || s==(int)Surface.DeepWater;
-                fill[s,depth]=Shade(colors[s],water?Math.Max(.6f,value):value);
+                // Distant water needs to stay darker than the routes above it.
+                fill[s,depth]=Shade(colors[s],value,s==(int)Surface.DeepWater);
             }
         }
     }

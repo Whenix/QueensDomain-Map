@@ -120,6 +120,7 @@ sealed class Canvas:Control {
         if(Art.Player!=null && ClientSize.Width>0 && ClientSize.Height>0)Art.Draw(e.Graphics,ClientSize);
     }
     public void Recenter(V position,float zoom,bool track) {
+        Art.PassagePreview=null;
         Art.WorldView=false;
         mode=track?Frame.Player:Frame.Manual;landmark=track?(V?)null:position;
         Art.Center=position;Art.FloorZ=position.Z;Art.Scale=zoom;
@@ -140,6 +141,7 @@ sealed class Canvas:Control {
     }
     public void ShowWorld() {
         if(Preview)Art.FloorZ=Art.Stack.Height;
+        Art.PassagePreview=null;
         landmark=null;
         Art.Depth.Track(FloorAnchor);
         Art.Depth.ShowAll();
@@ -197,24 +199,41 @@ sealed class Canvas:Control {
             Cursor=Cursors.Hand;
             Hint(Art.Depth.Collapsed?"点击展开查看深度。":
                 Art.WorldView?"当前为全游戏地图，深度条筛选地形和地标。点“回到位置”或“本层全图”查看水面。":
-                "默认向上 12 米，下至当地水面。拖动数字调整范围，滚轮微调 1 米，拖动中段平移。");
+                "自动分层保留周围道路，重叠时优先显示脚下这层。拖动数字调整范围，滚轮微调 1 米，拖动中段平移。");
             return;
         }
         Cursor=Cursors.Cross;
         var m=Art.Hit(e.Location);
         if(m==null)Hint(null);
+        else if(m is Passage door) {
+            float dz=door.To.Point.Z-door.From.Point.Z;
+            Hint($"传送回廊  ·  {door.Name}     {(dz>=0?"上升":"下降")} {Math.Abs(dz):F1} 米     Shift + 左键查看落点");
+        }
+        else if(m.Kind==Kind.Passage) {
+            var exits=Art.World.MarksByKind[Kind.Passage].OfType<Passage>().Where(d=>d.From==m).Select(d=>d.To.Name);
+            Hint("传送回廊  ·  可到"+string.Join("、",exits)+"     Shift + 左键查看入口");
+        }
         else {
             string state=m.Kind==Kind.Crystal || m.Kind==Kind.Gate ? Art.Progress.Seen(m)?"  ·  已到访":"  ·  未到访":"";
             Hint($"{Art.Progress.Title(m)}{state}     高度 {m.Point.Z:F0} m     直线距离 {V.Distance(Art.Player.Point,m.Point):F0} m");
         }
     }
     protected override void OnMouseLeave(EventArgs e)=>Hint(null);
+    internal void PreviewPassage(Landmark mark) {
+        var door=mark as Passage;
+        Recenter((door?.To??mark).Point,8,false);
+        Art.PassagePreview=door;
+        Hint(door==null?"两侧入口通往不同的回廊。":"传送落点  ·  "+door.To.Name+"     缩小地图可查看两端，点“回到位置”返回角色所在处");
+    }
     protected override void OnMouseUp(MouseEventArgs e) {
         if(Art.Depth.Dragging) {Art.Depth.Move(e.Y);Art.Depth.End();Invalidate();}
         Capture=false;held=false;Cursor=Cursors.Cross;
         if(moved || Art.Player==null || Art.Depth.Bounds.Contains(e.Location))return;
         if(e.Button==MouseButtons.Right) Art.Route.Set(null);
         else if(e.Button==MouseButtons.Left) {
+            if(ModifierKeys==Keys.Shift && Art.Hit(e.Location) is Landmark mark && mark.Kind==Kind.Passage) {
+                PreviewPassage(mark);return;
+            }
             var selected=Art.Target(e.Location);
             if(!selected.HasValue){Hint("这里没有可选的路面。可拖动深度条查看水面以下的道路。");return;}
             var target=selected.Value;
@@ -367,24 +386,23 @@ sealed class Explorer:Form {
         keep.MouseEnter+=(o,e)=>map.Hint("关闭时只显示最近 10 秒的足迹。已保存的足迹和手动标记会保留。");
         keep.MouseLeave+=(o,e)=>map.Hint(null);
         bar.Controls.Add(keep);
-        var filters=new Panel{Name="LootFilters",Location=new Point(0,394),Size=new Size(Rail-18,124),Visible=false};
+        var prefs=new LootPreferences(trail.DirectoryPath);
+        view.MiniNoSpoilers=prefs.MiniNoSpoilers;
+        var noSpoilers=new CheckBox{Name="MiniNoSpoilers",Text="小地图不剧透",Location=new Point(keep.Left,keep.Bottom),
+            Size=keep.Size,Checked=view.MiniNoSpoilers,ForeColor=White,FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand};
+        noSpoilers.MouseEnter+=(o,e)=>map.Hint("小地图隐藏 NPC、宝箱、暗格和散落物品。大地图仍按下方筛选显示。");
+        noSpoilers.MouseLeave+=(o,e)=>map.Hint(null);
+        bar.Controls.Add(noSpoilers);
+        int toggleTop=noSpoilers.Bottom+7;
+        var filters=new Panel{Name="LootFilters",Location=new Point(0,toggleTop+43),Size=new Size(Rail-18,147),Visible=false};
         var actions=new Panel{Location=filters.Location,Size=new Size(Rail-18,234)};
         bar.Controls.AddRange(new Control[]{filters,actions});
-        var chests=new CheckBox{Location=new Point(20,0),Size=new Size(227,28),Text="显示剩余宝箱和暗格",
-            ForeColor=White,FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand};
-        var prefs=new LootPreferences(trail.DirectoryPath);
         void SaveFilters() {
             preferenceWarning=prefs.Save()?null:"无法保存物品提示偏好，本次选择仍然有效。";
         }
-        chests.CheckedChanged+=(o,e)=>{
-            if(!prefs.Enabled || prefs.Chests==chests.Checked)return;
-            prefs.Chests=view.Loot=chests.Checked;
-            SaveFilters();map.Invalidate();updateMini=true;
-        };
-        filters.Controls.Add(chests);
         const string openLoot="开启 NPC 和物品提示";
         Button toggle=null;
-        toggle=Btn(openLoot,19,351,229,ToggleLoot);
+        toggle=Btn(openLoot,19,toggleTop,229,ToggleLoot);
         toggle.Name="ToggleLoot";
         void ToggleLoot() {
             if(!prefs.Confirmed) {
@@ -400,9 +418,9 @@ sealed class Explorer:Form {
             bar.SuspendLayout();
             toggle.Text=show?"关闭 NPC 和物品提示":openLoot;
             if(show) {
-                if(!lootFeed.Enable())preferenceWarning="无法启动物品同步，暂时按存档进度显示。";
+                if(lootFeed.Enable())session.State.WaitForLoot(Environment.TickCount);
+                else preferenceWarning="无法启动物品同步，暂时按存档进度显示。";
             } else {lootFeed.Dispose();session.State.ClearLive();}
-            chests.Checked=view.Loot=show && prefs.Chests;
             view.Items=show?prefs.Items:ItemGroup.None;
             filters.Visible=show;
             actions.Top=show?filters.Bottom:filters.Top;
@@ -410,38 +428,55 @@ sealed class Explorer:Form {
         }
         ApplyFilters();
         section=filters;
-        LabelAt("NPC 和散落物品   ·   可多选",33,25,Gold,13,true);
-        int left=19;
-        foreach(var (group,label,name) in ItemIcons.Choices) {
-            var chip=Btn("",left,63,31,()=>{
+        string FilterTitle()=>view.MiniNoSpoilers?"大地图标记   ·   可多选":"标记筛选   ·   可多选";
+        var filterTitle=LabelAt(FilterTitle(),0,25,Gold,13,true);
+        noSpoilers.CheckedChanged+=(o,e)=>{
+            view.MiniNoSpoilers=noSpoilers.Checked;
+            filterTitle.Text=FilterTitle();
+            preferenceWarning=prefs.SetMiniNoSpoilers(noSpoilers.Checked)?null:"无法保存小地图偏好，本次切换仍然有效。";
+            updateMini=true;
+        };
+        for(int i=0;i<ItemIcons.Choices.Length;i++) {
+            var (group,label,name)=ItemIcons.Choices[i];
+            // Each button in the first row spans two of the six item columns.
+            bool first=i<3;
+            int column=first?2*i:i-3;
+            var chip=Btn("",19+39*column,first?30:87,first?73:34,()=>{
                 prefs.Items=view.Items=view.Items^group;SaveFilters();
-                hover=null;Message();bar.Invalidate(true);
+                hover=null;Message();filters.Invalidate(true);
             });
-            left+=33;chip.Height=52;chip.AccessibleName=name;
+            chip.Height=52;chip.FlatAppearance.BorderSize=0;chip.AccessibleName=name;
             chip.Paint+=(o,e)=>{
                 bool on=(view.Items&group)==group;
                 var color=on?ItemIcons.ColorOf(group):Muted;
+                float center=chip.Width*.5f;
                 if(on) {
                     e.Graphics.Clear(Color.FromArgb(53,77,71));
-                    using(var b=new SolidBrush(color))e.Graphics.FillRectangle(b,0,50,31,2);
+                    using(var b=new SolidBrush(color))e.Graphics.FillRectangle(b,0,chip.Height-2,chip.Width,2);
                 }
-                ItemIcons.Draw(e.Graphics,group,15.5f,15,23,color);
-                MapArt.Text(e.Graphics,label,15.5f,37,on?White:Muted,MapArt.Tiny);
+                ItemIcons.Draw(e.Graphics,group,center,15,23,color);
+                MapArt.Text(e.Graphics,label,center,37,on?White:Muted,MapArt.Tiny);
             };
-            chip.MouseEnter+=(o,e)=>map.Hint(group==ItemGroup.Npc?"显示 NPC 可能出现的位置，实际是否在场取决于剧情。":name+"   ·   点击显示或隐藏，可同时选择多类。");
+            chip.MouseEnter+=(o,e)=>map.Hint(group switch {
+                ItemGroup.Npc=>"显示 NPC 可能出现的位置，实际是否在场取决于剧情。",
+                ItemGroup.Chest=>"显示或隐藏还没拿完的宝箱。",
+                ItemGroup.Secret=>"显示或隐藏还没拿完的暗格。",
+                _=>name+"   ·   点击显示或隐藏，可同时选择多类。"
+            });
             chip.MouseLeave+=(o,e)=>map.Hint(null);
         }
         section=actions;
         LabelAt("地图操作",0,25,Gold,13,true);
         Btn("收起地图    M",19,30,229,()=>Fold(true));
         Btn("在脚下标记或取消",19,75,229,()=>session.Pin(view.Player.Point));
-        LabelAt("滚轮缩放，按住左键拖动\n左键找路，右键清除路线\nCtrl + 左键添加或移除标记",124,70,Muted,13);
+        LabelAt("滚轮缩放，按住左键拖动\n左键找路，右键清除路线\nCtrl + 左键添加或移除标记\nShift + 左键预览回廊落点",118,84,Muted,13);
         var legend=LabelAt("",206,28,Muted,13);
         legend.Paint+=(o,e)=>{
             var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
-            Symbol(g,Kind.Crystal,true,11,14,7);Symbol(g,Kind.Gate,true,111,14,7);
+            Symbol(g,Kind.Crystal,true,11,14,7);Symbol(g,Kind.Gate,true,82,14,7);Symbol(g,Kind.Passage,true,165,14,7);
             TextRenderer.DrawText(g,"晶石碑",legend.Font,new Point(24,5),CrystalBlue);
-            TextRenderer.DrawText(g,"飞翼祭坛",legend.Font,new Point(125,5),Jade);
+            TextRenderer.DrawText(g,"飞翼祭坛",legend.Font,new Point(94,5),Jade);
+            TextRenderer.DrawText(g,"回廊",legend.Font,new Point(178,5),Purple);
         };
         Sync();
         view.Player=new Pose(3871,-1723,145,0);
@@ -524,7 +559,7 @@ sealed class Explorer:Form {
         if(Visible && !onGame && active!=Handle && active!=IntPtr.Zero && !locations.DroppedDown &&
            !(Control.FromHandle(active) is LootPrompt)) Fold(false);
         Pose live=game.Window!=IntPtr.Zero?receiver.Read():null;
-        if(onGame && !Visible)menu=live==null || (live.Menu && !Hud.InPlay(game.Window));
+        if(onGame && !Visible)menu=live==null || (live.Menu && !Hud.InPlay(game.Window,live.Save.slot==null));
         KeysActive((onGame && live!=null && !menu) || (Visible && active==Handle));
         Pose p=live??view.Player;
         bool changed=view.Live!=(live!=null) || p.Point!=view.Player.Point || p.Yaw!=view.Player.Yaw;

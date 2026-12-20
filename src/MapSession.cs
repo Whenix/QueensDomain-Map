@@ -35,8 +35,9 @@ sealed class MapSession {
     public MapSession(Trail trail,LootFeed feed,Func<IEnumerable<FileInfo>> files=null) {
         this.trail=trail;this.feed=feed;this.files=files;
     }
-    void Start(Pose player) {
+    void Start(Pose player,int now) {
         End();
+        if(feed?.Indices!=null)State.WaitForLoot(now);
         active=Restarted=true;
         started=DateTime.UtcNow;
         origin=player.Point;identity=player.Save;
@@ -106,7 +107,7 @@ sealed class MapSession {
             // Only the same save object can resolve an unknown slot without a new generation.
             scan=null;identity=player.Save;origin=player.Point;
             initial=true;poll=true;
-        } else if(!active || identity!=player.Save)Start(player);
+        } else if(!active || identity!=player.Save)Start(player,now);
         bool redraw=Restarted;
         if(scan!=null && scan.IsCompleted) {
             var result=scan.GetAwaiter().GetResult();scan=null;

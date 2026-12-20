@@ -91,14 +91,8 @@ sealed partial class WorldLoader {
                 if(mesh.IndexOf("water",StringComparison.OrdinalIgnoreCase)<0 &&
                    mesh.IndexOf("swamp",StringComparison.OrdinalIgnoreCase)<0)continue;
                 if(Ref(root,"AttachParent")!=0 || Name(i).IndexOf("shadow",StringComparison.OrdinalIgnoreCase)>=0)continue;
-                V Read(string key,V fallback) {
-                    int p=Field(root,key,"StructProperty");
-                    if(p<0 || BodyInt(p+16)!=12)return fallback;
-                    p+=49;
-                    return new V(BodyFloat(p),BodyFloat(p+4),BodyFloat(p+8));
-                }
-                if(Read("RelativeScale3D",V.One)!=V.One || Read("RelativeRotation",V.Zero)!=V.Zero)continue;
-                V pos=Read("RelativeLocation",V.Zero);
+                if(Vector(root,"RelativeScale3D",V.One)!=V.One || Vector(root,"RelativeRotation")!=V.Zero)continue;
+                V pos=Vector(root,"RelativeLocation");
                 var v=Project(pos.X,pos.Y,pos.Z);
                 if(!(v.LengthSquared()<16000000))continue;
                 // Some levels place a second copy 13–40 metres below the rendered water.

@@ -28,7 +28,9 @@ local connected, menuError = false, false
 
 local function menuOpen(pc, pawn)
     local statics = UEHelpers.GetGameplayStatics()
-    if statics:IsGamePaused(pc) or statics:GetGlobalTimeDilation(pc) < 0.02 then return true end
+    if statics:IsGamePaused(pc) then return true end
+    -- Item pickups slow the world while the player inspects the item.
+    if statics:GetGlobalTimeDilation(pc) < 0.02 and pawn.DoingQuickInteraction ~= true then return true end
     local current = pawn.CurrentGameMenu
     return current and current:IsValid() and current.IsOpen == true
 end

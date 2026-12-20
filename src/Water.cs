@@ -26,6 +26,8 @@ sealed class WaterMap {
             else bands[i]=(bands[i].low,Math.Max(bands[i].high,f.max.Z),bands[i].start,index+1);
         }
     }
+    // Keep the island out of deep underground views without clipping neighbouring galleries.
+    public float Ceiling(float z)=>z+Floors.Headroom<seaMax.Z?(float)Math.Floor(seaMax.Z):float.MaxValue;
     public float Below(V p,Route route) {
         float top=p.Z+Shallow;
         if(p.X>=seaMin.X && p.X<=seaMax.X && p.Y>=seaMin.Y && p.Y<=seaMax.Y && top>=seaMax.Z)

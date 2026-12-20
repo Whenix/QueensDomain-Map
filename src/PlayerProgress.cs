@@ -5,10 +5,11 @@ using System.Linq;
 namespace QueensMap {
 
 sealed class LootSample {
+    public const int TimeoutMs=2000;
     public readonly byte[] Bytes;
     public readonly int Tick;
     public LootSample(byte[] bytes,int tick){Bytes=bytes;Tick=tick;}
-    public bool Fresh(int now)=>unchecked((uint)(now-Tick))<2000;
+    public bool Fresh(int now)=>unchecked((uint)(now-Tick))<TimeoutMs;
 }
 
 // UI-thread owner of player state. A valid live snapshot overrides both true and false
@@ -16,18 +17,25 @@ sealed class LootSample {
 sealed class PlayerProgress {
     public Progress Disk {get;private set;}
     LootSample live;
+    int? waitingSince;
     IReadOnlyDictionary<string,int> indices;
     public bool Connected=>live!=null;
     public void FromDisk(Progress disk)=>Disk=disk;
     public void Reset(){Disk=null;ClearLive();}
-    public void ClearLive(){live=null;indices=null;}
+    public void ClearLive(){live=null;indices=null;waitingSince=null;}
+    public void WaitForLoot(int now)=>waitingSince=now;
     public bool Update(LootFeed feed,LootSample sample,int now) {
         if(sample!=null && sample!=live && sample.Fresh(now) && feed.Valid(sample.Bytes)) {
             bool changed=live==null || indices!=feed.Indices;
             if(!changed)for(int i=16;i<sample.Bytes.Length;i++)
                 if(sample.Bytes[i]!=live.Bytes[i]){changed=true;break;}
-            indices=feed.Indices;live=sample;
+            indices=feed.Indices;live=sample;waitingSince=null;
             return changed;
+        }
+        // Give a new subscription time to answer before using a possibly older save.
+        if(waitingSince.HasValue && unchecked((uint)(now-waitingSince.Value))>=LootSample.TimeoutMs) {
+            waitingSince=null;
+            return Disk!=null;
         }
         if(live==null || (live.Fresh(now) && indices==feed.Indices))return false;
         ClearLive();return true;
@@ -38,6 +46,7 @@ sealed class PlayerProgress {
         return Disk!=null && Disk.Unlocked.Contains(mark.Id);
     }
     public bool Remaining(Landmark mark) {
+        if(live==null && (waitingSince.HasValue || Disk==null))return false;
         if(mark.Contents==null || mark.Contents.Count==0)return !Seen(mark);
         foreach(var child in mark.Contents)if(!Seen(child))return true;
         return false;

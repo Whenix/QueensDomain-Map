@@ -14,8 +14,8 @@ sealed class Floors {
     public const float SameFloor=2.5f;
     public const float Headroom=12;
     // Focus controls labels, trails and framing. Out-of-focus terrain still supplies context.
-    public static bool Visible(float dz,bool only)=>only?Math.Abs(dz)<=SameFloor:dz<=Headroom;
-    public static int Layer(float dz,bool only)=>Math.Abs(dz)<=SameFloor?0:Visible(dz,only)?1:-1;
+    public static bool Visible(float dz,bool only)=>!only || Math.Abs(dz)<=SameFloor;
+    public static int Layer(float dz,bool only)=>Math.Abs(dz)<=SameFloor?0:only?-1:1;
 
     // Fit just the connected neighbourhood. A long descent should not shrink the local view.
     public static (Vector3 center,float zoom) Frame(Route route,Vector3 anchor,bool only,Size viewport) {

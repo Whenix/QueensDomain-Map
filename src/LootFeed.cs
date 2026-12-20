@@ -5,24 +5,42 @@ using System.Collections.Generic;
 
 namespace QueensMap {
 sealed class LootPreferences {
-    readonly string path;
-    public bool Confirmed,Enabled,Chests=true;
-    public ItemGroup Items;
+    readonly string path,miniPreference;
+    public bool Confirmed,Enabled;
+    public ItemGroup Items=ItemGroup.Containers;
+    public bool MiniNoSpoilers=>File.Exists(miniPreference);
     public LootPreferences(string directory) {
         path=Path.Combine(directory,"loot.settings");
+        miniPreference=Path.Combine(directory,"mini-no-spoilers.enabled");
         try {
             if(!File.Exists(path))return;
             var lines=File.ReadAllLines(path);
-            if(lines.Length!=4 || lines[0]!="confirmed-v1" || !bool.TryParse(lines[1],out bool enabled) ||
-                !bool.TryParse(lines[2],out bool chests) || !byte.TryParse(lines[3],out byte items) || items>127)return;
-            Confirmed=true;Enabled=enabled;Chests=chests;Items=(ItemGroup)items;
+            if(lines.Length<3 || !bool.TryParse(lines[1],out bool enabled))return;
+            if(lines.Length==4 && lines[0]=="confirmed-v1" && bool.TryParse(lines[2],out bool chests) &&
+               byte.TryParse(lines[3],out byte old) && old<=127)
+                Items=(ItemGroup)old | (chests?ItemGroup.Containers:ItemGroup.None);
+            else if(lines.Length==3 && lines[0]=="confirmed-v2" && int.TryParse(lines[2],out int mask) &&
+                    ((ItemGroup)mask & ~ItemGroup.All)==0)
+                Items=(ItemGroup)mask;
+            else return;
+            Confirmed=true;Enabled=enabled;
         } catch(Exception e) when(e is IOException || e is UnauthorizedAccessException){}
+    }
+    // This choice can be made before the player has opted into item hints.
+    public bool SetMiniNoSpoilers(bool hide) {
+        try {
+            if(hide) {
+                Directory.CreateDirectory(Path.GetDirectoryName(miniPreference));
+                File.WriteAllText(miniPreference,"");
+            } else File.Delete(miniPreference);
+            return true;
+        } catch(Exception e) when(e is IOException || e is UnauthorizedAccessException){return false;}
     }
     public bool Save() {
         if(!Confirmed)return false;
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
-            File.WriteAllLines(path,new[]{"confirmed-v1",Enabled.ToString(),Chests.ToString(),((int)Items).ToString()});
+            File.WriteAllLines(path,new[]{"confirmed-v2",Enabled.ToString(),((int)Items).ToString()});
             return true;
         } catch(Exception e) when(e is IOException || e is UnauthorizedAccessException){return false;}
     }
