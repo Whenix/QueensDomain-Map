@@ -11,8 +11,18 @@ sealed class WaterMap {
     // The lake bed slopes from 0.795 m to 1.095 m below the flat surface at the outlet.
     const float LakeDepth=1.1f;
     float forestLake=float.MinValue,forestTop=float.MinValue;
-    float ShallowBottom(Patch f,float z)=>f.forest?forestLake-LakeDepth:z-Shallow;
-    float AutoTop(float floor)=>floor>=forestLake-LakeDepth?Math.Max(floor+Shallow,forestTop):floor+Shallow;
+    // The paved causeway by Agami's camp sits 0.78 m below the ocean.
+    // Its sloping navigation tiles reach 1.05 m. Sand still ends at 0.65 m.
+    public const float PavingDepth=1.1f;
+    V pavingMin=new V(float.MaxValue),pavingMax=new V(float.MinValue);
+    public bool Paving(float x,float y)=>x>=pavingMin.X && x<=pavingMax.X && y>=pavingMin.Y && y<=pavingMax.Y;
+    public bool Ocean(float z)=>Math.Abs(z-seaMax.Z)<.01f;
+    float ShallowBottom(Patch f,float z,V p)=>f.forest?forestLake-LakeDepth:
+        z-(Ocean(z) && Paving(p.X,p.Y)?PavingDepth:Shallow);
+    float AutoTop(float floor,V p) {
+        float top=floor>=forestLake-LakeDepth?Math.Max(floor+Shallow,forestTop):floor+Shallow;
+        return floor>=seaMax.Z-PavingDepth && Paving(p.X,p.Y)?Math.Max(top,seaMax.Z):top;
+    }
     const int Cell=32;
     sealed class Patch {
         public V min,max;
@@ -23,7 +33,17 @@ sealed class WaterMap {
     readonly List<Patch> faces=new List<Patch>();
     V seaMin=new V(float.MaxValue),seaMax=new V(float.MinValue);
     readonly List<(float low,float high,int start,int end)> bands=new List<(float,float,int,int)>();
-    public void Finish() {
+    public void Finish(List<Face> ground=null) {
+        if(ground!=null)foreach(var f in ground) {
+            if(f.Material!=Surface.Tile || f.Center.Z>seaMax.Z-Shallow || f.Center.Z<seaMax.Z-PavingDepth ||
+               !Ocean(At(f.Center,seaMax.Z-.01f,seaMax.Z+.01f)))continue;
+            // Include seams with no material assigned between the paving
+            // pieces. The water test still requires an actual floor below it.
+            foreach(var v in f.Corners) {
+                pavingMin=V.Min(pavingMin,v);
+                pavingMax=V.Max(pavingMax,v);
+            }
+        }
         faces.Sort((a,b)=>a.min.Z.CompareTo(b.min.Z));
         for(int index=0;index<faces.Count;index++) {
             var f=faces[index];
@@ -40,9 +60,9 @@ sealed class WaterMap {
     // Keep the island out of deep underground views without clipping neighbouring galleries.
     public float Ceiling(float z)=>z+Floors.Headroom<seaMax.Z?(float)Math.Floor(seaMax.Z):float.MaxValue;
     public float Below(V p,Route route) {
-        float top=AutoTop(p.Z);
+        float top=AutoTop(p.Z,p);
         if(p.X>=seaMin.X && p.X<=seaMax.X && p.Y>=seaMin.Y && p.Y<=seaMax.Y && top>=seaMax.Z)
-            return (float)Math.Floor(seaMax.Z-Shallow);
+            return (float)Math.Floor(seaMax.Z-(Paving(p.X,p.Y)?PavingDepth:Shallow));
         var here=ColumnAt(p,float.MinValue,top);
         if(here.level==float.MinValue)return here.level;
         float bottom=(float)Math.Floor(here.bottom);
@@ -52,7 +72,7 @@ sealed class WaterMap {
             if(!grid.TryGetValue((i,j),out var group))continue;
             foreach(var f in group) {
                 var q=f.face.Center;
-                if(ShallowBottom(f,q.Z)>=bottom || (q.X-p.X)*(q.X-p.X)+(q.Y-p.Y)*(q.Y-p.Y)>r*r)continue;
+                if(ShallowBottom(f,q.Z,q)>=bottom || (q.X-p.X)*(q.X-p.X)+(q.Y-p.Y)*(q.Y-p.Y)>r*r)continue;
                 var water=ColumnAt(q,float.MinValue,top);
                 if(water.level==float.MinValue || water.bottom>=bottom)continue;
                 if(route.SurfaceAt(q,false,water.level+Shallow,p.Z+Floors.Headroom)==null)
@@ -61,8 +81,8 @@ sealed class WaterMap {
         }
         return bottom;
     }
-    public (float bottom,float top) Range(float low,float high,float floor,bool auto) {
-        if(auto)high=Math.Min(high,AutoTop(floor));
+    public (float bottom,float top) Range(float low,float high,float floor,bool auto,V center=default) {
+        if(auto)high=Math.Min(high,AutoTop(floor,center));
         float bottom=float.MaxValue,top=float.MinValue;
         if(low>high)return (bottom,top);
         foreach(var b in bands) {
@@ -93,7 +113,7 @@ sealed class WaterMap {
             if(f.max.Z<low || f.min.Z>high || f.max.Z<=best || p.X<f.min.X || p.X>f.max.X || p.Y<f.min.Y || p.Y>f.max.Y)continue;
             var tri=f.face.Corners;
             float z=Height(p,tri[0],tri[1],tri[2]);
-            if(z>=low && z<=high && z>best){best=z;bottom=ShallowBottom(f,z);}
+            if(z>=low && z<=high && z>best){best=z;bottom=ShallowBottom(f,z,p);}
         }
         return (best,bottom);
     }

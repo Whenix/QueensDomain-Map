@@ -29,11 +29,11 @@ end
 
 local connected, menuError = false, false
 
--- The viewer publishes only the GUIDs of map loot after the two confirmations.
+-- The viewer requests only the map hints' state after the two confirmations.
 -- Return a bounded, complete set of flags so loading an older save can restore markers.
 local folder = os.getenv("LOCALAPPDATA")
 local watchPath = folder and (folder .. [[\QueensMap\loot-watch.bin]])
-local watch, session, length, previousCount, lastMatched
+local watch, names, session, length, previousCount, lastMatched
 local cooldown, refresh, warned = 0, 0, false
 local generation, lastKey, lastSlot = 0, nil, nil
 local utils
@@ -104,22 +104,62 @@ local function terrainActive(pawn)
     return utils:GetNamedSaveData(pawn, FName("DekanimaEventState"), {}) > 0
 end
 
+local function readWatch(data)
+    local n, pos = #data // 16, 1
+    if data:sub(1, 4) == "QMN1" then
+        n, pos = string.unpack("<I2", data, 5)
+    elseif #data % 16 ~= 0 then
+        return
+    end
+    if n < 1 or n > 3056 or #data < pos - 1 + 16*n or #data > pos - 1 + 16*n + 4096 then return end
+    local ids, keys = {}, {}
+    for i = 1, n do
+        ids[data:sub(pos, pos + 15)] = i
+        pos = pos + 16
+    end
+    if pos <= #data and data:byte(-1) ~= 0 then return end
+    while pos <= #data do
+        local key
+        key, pos = string.unpack("z", data, pos)
+        if n == 3056 or not key:match("^[@+][%w_]+$") then return end
+        n = n + 1
+        keys[key:lower()] = n
+    end
+    return ids, keys, n
+end
+
+local function questFlags(save, flags)
+    save.NamedSaveData:ForEach(function(key, value)
+        local index = names["+" .. key:get():ToString():lower()]
+        if index and value:get() > 0 then flags[index] = "\1" end
+    end)
+end
+
+local function journalFlags(save, flags)
+    save.NPCsInJournal:ForEach(function(entry)
+        local npc = entry:get()
+        if npc and npc:IsValid() then
+            local index = names["@" .. npc:GetFName():ToString():lower()]
+            if index then flags[index] = "\1" end
+        end
+    end)
+end
+
 local function lootStatus(save)
     local f = io.open(watchPath, "rb")
     if not f then
-        session, watch, cooldown = nil, nil, 23
+        session, watch, names, cooldown = nil, nil, nil, 23
         return
     end
     local tag = f:read(16)
-    if tag ~= session and tag and #tag == 16 then
-        local data = f:read(3056 * 16 + 1)
-        if data and #data > 0 and #data % 16 == 0 then
-            session, watch, length = tag, {}, #data // 16
-            for i = 1, length do watch[data:sub(16*i-15,16*i)] = i end
-            previousCount, lastMatched, warned = nil, nil, false
-        end
-    end
+    local data = tag ~= session and tag and #tag == 16 and f:read(6 + 3056 * 16 + 4096 + 1)
     f:close()
+    if data then
+        local ids, keys, size = readWatch(data)
+        if not ids then return end
+        session, watch, names, length = tag, ids, keys, size
+        previousCount, lastMatched, warned = nil, nil, false
+    end
     if not session or tag ~= session then return end
     local states = save.SavableActorStates
     local count = #states
@@ -142,6 +182,18 @@ local function lootStatus(save)
             end
         end
     end)
+    if next(names) then
+        local quests = pcall(questFlags, save, flags)
+        local journal = pcall(journalFlags, save, flags)
+        if not quests or not journal then
+            -- Unknown keys fall back to the matching save without dropping live loot.
+            for key, index in pairs(names) do
+                if (key:sub(1, 1) == "@" and not journal) or (key:sub(1, 1) == "+" and not quests) then
+                    flags[index] = "\2"
+                end
+            end
+        end
+    end
     if lastMatched ~= matched then
         print(string.format("[QueensMap] Live loot ready (%d collected).\n", matched))
         lastMatched = matched

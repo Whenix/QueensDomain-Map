@@ -39,6 +39,7 @@ static class App {
 
 sealed class Overlay:Form {
     public readonly MapArt Art;
+    public Terrain3D Scene;
     internal const int Radius=45;
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window,out Rectangle r);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window,ref Point origin);
@@ -90,6 +91,10 @@ sealed class Overlay:Form {
     protected override void OnPaint(PaintEventArgs e) {
         if(Art.Player==null || Width<1)return;
         long start=Stopwatch.GetTimestamp();
+        if(Scene!=null) {
+            VoxelView.DrawMini(e.Graphics,ClientSize,Art,Scene);
+            return;
+        }
         if(buffer==null || buffer.Width!=Width*2) {
             buffer?.Dispose();buffer=new Bitmap(Width*2,Height*2);
         }
@@ -107,7 +112,7 @@ sealed class Overlay:Form {
         }
     }
     protected override void Dispose(bool disposing) {
-        if(disposing){buffer?.Dispose();Art.Dispose();}
+        if(disposing){Scene?.Dispose();buffer?.Dispose();Art.Dispose();}
         base.Dispose(disposing);
     }
 }
@@ -293,6 +298,9 @@ sealed class Explorer:Form {
     readonly Trail trail;
     readonly Route route;
     readonly Canvas map;
+    readonly Panel bar;
+    VoxelView volume;
+    Control ActiveMap=>(Control)volume??map;
     readonly MapArt large,mini;
     readonly Overlay overlay;
     readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer{Interval=80};
@@ -308,6 +316,15 @@ sealed class Explorer:Form {
     string hover;
     bool updateMini,updateLarge;
     const int Rail=267;
+    internal static Button MapButton(string text,int x,int y,int width) {
+        var button=new Button {FlatStyle=FlatStyle.Flat,Text=text,Location=new Point(x,y),Size=new Size(width,36),
+            ForeColor=White,BackColor=Color.FromArgb(39,55,54),Cursor=Cursors.Hand,TabStop=false};
+        button.FlatAppearance.BorderSize=width>40?1:0;
+        button.FlatAppearance.BorderColor=Color.FromArgb(77,93,84);
+        button.FlatAppearance.MouseOverBackColor=Color.FromArgb(57,76,72);
+        button.FlatAppearance.MouseDownBackColor=Color.FromArgb(67,77,65);
+        return button;
+    }
     public Explorer(World w,Trail history) {
         world=w;
         trail=history;
@@ -321,7 +338,7 @@ sealed class Explorer:Form {
         AutoScaleMode=AutoScaleMode.None;Font=new Font("Microsoft YaHei UI",14,FontStyle.Regular,GraphicsUnit.Pixel);
         StartPosition=FormStartPosition.Manual;FormBorderStyle=FormBorderStyle.None;
         ShowInTaskbar=false;TopMost=true;KeyPreview=true;Size=new Size(1260,790);
-        var bar=new Panel {Dock=DockStyle.Left,Width=Rail,BackColor=panel,AutoScroll=true};
+        bar=new Panel {Dock=DockStyle.Left,Width=Rail,BackColor=panel,AutoScroll=true};
         var footer=new Panel{Dock=DockStyle.Bottom,Height=41,BackColor=Ink};
         status=new Label{Dock=DockStyle.Fill,Padding=new Padding(15,0,6,0),AutoEllipsis=true,
             TextAlign=ContentAlignment.MiddleLeft,ForeColor=Muted};
@@ -339,12 +356,7 @@ sealed class Explorer:Form {
             section.Controls.Add(l);return l;
         }
         Button Btn(string t,int x,int y,int width,Action action) {
-            var button=new Button {FlatStyle=FlatStyle.Flat,Text=t,Location=new Point(x,y),Size=new Size(width,36),
-                ForeColor=White,BackColor=Color.FromArgb(39,55,54),Cursor=Cursors.Hand,TabStop=false};
-            button.FlatAppearance.BorderSize=width>40?1:0;
-            button.FlatAppearance.BorderColor=Color.FromArgb(77,93,84);
-            button.FlatAppearance.MouseOverBackColor=Color.FromArgb(57,76,72);
-            button.FlatAppearance.MouseDownBackColor=Color.FromArgb(67,77,65);
+            var button=MapButton(t,x,y,width);
             button.Click+=(o,e)=>{action();map.Invalidate();updateMini=true;Sync();};section.Controls.Add(button);return button;
         }
         var heading=LabelAt("女王魔域",15,43,White,25,true);
@@ -374,6 +386,18 @@ sealed class Explorer:Form {
         worldButton.MouseEnter+=(o,e)=>map.Hint("显示所有区域，恢复全部深度。小地图的分层设置保持不变。");
         worldButton.MouseLeave+=(o,e)=>map.Hint(null);
         LabelAt("地标定位",202,24,Gold,13,true);
+        var spatial=MapButton("3D 地图",0,0,132);
+        spatial.ForeColor=Gold;spatial.FlatAppearance.BorderColor=Gold;
+        spatial.Click+=(o,e)=>ShowVolume(true);
+        map.Controls.Add(spatial);
+        void Place3D() {
+            int bottom=map.Height-16-spatial.Height;
+            int right=map.Width-16;
+            if(bottom<16+452+8)right-=spatial.Width+8;
+            spatial.Location=new Point(Math.Max(0,right-spatial.Width),Math.Max(0,bottom));
+        }
+        map.Resize+=(o,e)=>Place3D();
+        Place3D();
         locations=new ComboBox {Location=new Point(19,231),Width=229,DropDownStyle=ComboBoxStyle.DropDownList,
             DrawMode=DrawMode.OwnerDrawFixed,ItemHeight=25,DropDownWidth=330,FlatStyle=FlatStyle.Flat,BackColor=Ink,ForeColor=White};
         locations.DrawItem+=(o,e)=>{
@@ -480,7 +504,7 @@ sealed class Explorer:Form {
                 MapArt.Text(e.Graphics,label,center,37,on?White:Muted,MapArt.Tiny);
             };
             chip.MouseEnter+=(o,e)=>map.Hint(group switch {
-                ItemGroup.Npc=>"显示 NPC 可能出现的位置，实际是否在场取决于剧情。",
+                ItemGroup.Npc=>"显示可交互的 NPC。获得记忆之镜后，还会显示尚未交谈的灵魂。",
                 ItemGroup.Chest=>"显示或隐藏还没拿完的宝箱。",
                 ItemGroup.Secret=>"显示或隐藏还没拿完的暗格。",
                 _=>name+"   ·   点击显示或隐藏，可同时选择多类。"
@@ -506,12 +530,34 @@ sealed class Explorer:Form {
         Home();
         timer.Tick+=(o,e)=>Tick();
         KeyDown+=(o,e)=>{if(e.KeyCode==Keys.Escape){e.SuppressKeyPress=true;Fold(true);}};
-        FormClosed+=(o,e)=>{timer.Stop();KeysActive(false);overlay.Close();large.Dispose();lootFeed.Dispose();session.Finish(receiver.Read());};
+        FormClosed+=(o,e)=>{timer.Stop();KeysActive(false);volume?.Scene.Dispose();overlay.Close();large.Dispose();lootFeed.Dispose();session.Finish(receiver.Read());};
     }
     public void Start() {var window=Handle;receiver.Start();timer.Start();Tick();}
     void Fold(bool focus) {
         Hide();updateMini=true;
+        if(volume!=null) {
+            overlay.Scene=volume.Scene;
+            ShowVolume(false);
+        }
         if(focus && game.Window!=IntPtr.Zero)SetForegroundWindow(game.Window);
+    }
+    void ShowVolume(bool show) {
+        if(show==(volume!=null))return;
+        SuspendLayout();
+        if(show) {
+            map.Hide();bar.Hide();
+            volume=new VoxelView(large,overlay.Scene??new Terrain3D(route),()=>ShowVolume(false),()=>Fold(true));
+            overlay.Scene=null;
+            Controls.Add(volume);volume.BringToFront();
+        } else {
+            if(overlay.Scene!=volume.Scene)volume.Scene.Dispose();
+            volume.Dispose();volume=null;
+            bar.Show();map.Show();
+        }
+        hover=null;
+        ResumeLayout(true);
+        if(Visible)ActiveMap.Focus();
+        Message();
     }
     void Expand() {
         if(Visible){Fold(true);return;}
@@ -524,7 +570,7 @@ sealed class Explorer:Form {
         else if(map.Follow)map.TrackFloor(ground);
         else if(map.Overview)map.ShowFloor();
         else if(map.WholeMap)map.FitWorld();
-        Show();SetForegroundWindow(Handle);Activate();map.Focus();
+        Show();SetForegroundWindow(Handle);Activate();ActiveMap.Focus();
     }
     void Stats() {
         stats.Text=session.State.Disk==null?"":$"晶石碑   {Count(Kind.Crystal)}       祭坛   {Count(Kind.Gate)}";
@@ -547,6 +593,10 @@ sealed class Explorer:Form {
         layers.Text=large.LimitToFloor?"查看本层":"自动分层";
     }
     void Message(){
+        if(volume!=null) {
+            status.Text=session.Warning??"左键平移    右键旋转    滚轮缩放    Shift + 滚轮调整上限    Esc 收起";
+            return;
+        }
         status.Text=hover??session.Warning??preferenceWarning??(route.Goal.HasValue?route.Status:alternateMapKey?"M 被占用，请用 Alt + M 展开或收起地图。":anyFailed?"部分快捷键被占用，可使用侧栏按钮":
              world.Limits==MapLimit.None?"":"部分游戏资源无法读取，已保留可用图层。详情见 status.log。");
     }
@@ -589,6 +639,8 @@ sealed class Explorer:Form {
         updateMini|=session.Update(live,Environment.TickCount,!menu && !Visible,Visible,ticks%40==0);
         if(session.Restarted) {
             route.Set(null);view.Stack.Reset();hover=null;
+            volume?.ResetView();
+            overlay.Scene?.Range.Reset();
             large.Hits.Clear();mini.Hits.Clear();
         }
         if(live!=null)changed|=route.SetTerrain(live.Dekanima);
@@ -605,7 +657,7 @@ sealed class Explorer:Form {
             updateLarge=true;
         }
         if(updateLarge && (ticks%3==0 || !view.Live || updateMini)) {
-            if(Visible)map.Invalidate();
+            if(Visible)ActiveMap.Invalidate();
             updateLarge=false;
         }
         if(ticks%6==0) {
@@ -620,7 +672,8 @@ sealed class Explorer:Form {
             else Message();
             Sync();
         }
-        overlay.UpdateView(game.Window,onGame && !menu && !Visible,changed||updateMini);
+        if(volume!=null && volume.Scene.Ready)volume.Invalidate();
+        overlay.UpdateView(game.Window,onGame && !menu && !Visible,changed||updateMini || overlay.Scene?.Ready==true);
         Report(onGame,live);
         updateMini=false;ticks++;
     }

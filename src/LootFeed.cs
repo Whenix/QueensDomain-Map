@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Collections.Generic;
+using System.Text;
+using System.Text.RegularExpressions;
 
 namespace QueensMap {
 sealed class LootPreferences {
@@ -46,31 +48,44 @@ sealed class LootPreferences {
     }
 }
 
-// A per-session allowlist lets Lua ignore all non-loot state. No player progress is written here.
+// Only the identifiers used by map hints are written here, never player progress.
 sealed class LootFeed : IDisposable {
     readonly string path;
     readonly World world;
     public IReadOnlyDictionary<string,int> Indices {get;private set;}
     byte[] session;
+    int namedStart;
     public const int MaxBytes=3072;
     public LootFeed(World world,string directory) {
         this.world=world;
         path=Path.Combine(directory,"loot-watch.bin");
     }
     public bool Enable() {
+        var npcs=world.Marks.OfType<Npc>().ToArray();
         var ids=world.Marks.Where(m=>m.IsLoot).SelectMany(m=>m.Contents==null?
-            new[]{m}.AsEnumerable():m.Contents.Concat(new[]{m})).Where(m=>m.Id!=null).Select(m=>m.Id).Distinct().ToArray();
+            new[]{m}.AsEnumerable():m.Contents.Concat(new[]{m})).Where(m=>m.Id!=null).Select(m=>m.Id)
+            .Concat(npcs.SelectMany(n=>new[]{n.Id,n.QuestId}).Where(id=>id!=null))
+            .Concat(world.Marks.Where(m=>m.Activators!=null).SelectMany(m=>m.Activators)).Distinct().ToArray();
+        var names=npcs.SelectMany(n=>new[]{n.Quest,n.Requires,n.Ends,n.Journal,n.IsSpirit?Npc.MirrorReward:null})
+            .Where(n=>n!=null && Regex.IsMatch(n,@"^[@+][A-Za-z0-9_]+\z")).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if(ids.Length==0 || ids.Length+16>MaxBytes)return false;
+        if(ids.Length+names.Length+16>MaxBytes || names.Sum(n=>n.Length+1)>4096)names=Array.Empty<string>();
         var nonce=Guid.NewGuid().ToByteArray();
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             using(var output=new BinaryWriter(new FileStream(path,FileMode.Create,FileAccess.Write,FileShare.None))) {
                 output.Write(nonce);
+                // QMN1 adds null-terminated quest (+) and journal (@) keys after the GUIDs.
+                output.Write(Encoding.ASCII.GetBytes("QMN1"));
+                output.Write((ushort)ids.Length);
                 // Id is the raw 16 bytes from the package in BitConverter order.
                 foreach(var id in ids)foreach(var hex in id.Split('-'))output.Write(Convert.ToByte(hex,16));
+                foreach(var name in names)output.Write(Encoding.ASCII.GetBytes(name+"\0"));
             }
-            var indices=new Dictionary<string,int>(ids.Length);
+            var indices=new Dictionary<string,int>(ids.Length+names.Length,StringComparer.OrdinalIgnoreCase);
             for(int i=0;i<ids.Length;i++)indices.Add(ids[i],16+i);
+            namedStart=16+ids.Length;
+            for(int i=0;i<names.Length;i++)indices.Add(names[i],namedStart+i);
             Indices=indices;session=nonce;
             return true;
         } catch(Exception e) when(e is IOException || e is UnauthorizedAccessException){return false;}
@@ -78,7 +93,8 @@ sealed class LootFeed : IDisposable {
     public bool Valid(byte[] packet) {
         if(session==null || packet==null || packet.Length!=16+Indices.Count)return false;
         for(int i=0;i<16;i++)if(session[i]!=packet[i])return false;
-        for(int i=16;i<packet.Length;i++)if(packet[i]>1)return false;
+        // Older UE4SS builds may not expose the journal. Only optional keys allow unknown (2).
+        for(int i=16;i<packet.Length;i++)if(packet[i]>(i<namedStart?1:2))return false;
         return true;
     }
     public void Dispose() {

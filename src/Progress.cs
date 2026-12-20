@@ -27,7 +27,7 @@ sealed class Progress {
     public Pose Anchor;
     public string Slot,Filename;
     public DateTime Modified;
-    public readonly HashSet<string> Unlocked=new HashSet<string>();
+    public readonly HashSet<string> Unlocked=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     static IEnumerable<FileInfo> Files() {
         string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),@"QueensDomain\Saved\SaveGames");
         if(!Directory.Exists(root))return Enumerable.Empty<FileInfo>();
@@ -119,6 +119,8 @@ sealed class Progress {
         if(near.HasValue && V.Distance(near.Value,anchor.Point)>=MatchRadius)return null;
         var result=new Progress {Slot=SlotOf(file),Filename=file.FullName,Modified=modified,Anchor=anchor};
         result.ReadActorStates(b,raw);
+        result.ReadNpcFlags(b,raw,"NPCsInJournal");
+        result.ReadNpcFlags(b,raw,"NamedSaveData");
         foreach(string field in new[]{"UnlockedTeleporters","SavePointsVisited"}){
             int tag=raw.IndexOf(field+"\0",StringComparison.Ordinal); if(tag<0)continue;
             int type=Find(raw,"ObjectProperty",tag);
@@ -131,6 +133,35 @@ sealed class Progress {
         // The game can replace the path while we hold the old file open.
         if(File.GetLastWriteTimeUtc(file.FullName)!=result.Modified)throw new IOException();
         return result;
+    }
+    void ReadNpcFlags(byte[] b,string raw,string field) {
+        bool journal=field=="NPCsInJournal";
+        int tag=raw.IndexOf(field+"\0",StringComparison.Ordinal);
+        if(tag<0)return;
+        int p=tag+field.Length+1;
+        try {
+            if(GamePak.Str(b,ref p)!=(journal?"SetProperty":"MapProperty"))return;
+            int size=GamePak.I(b,p);p+=8;
+            if(GamePak.Str(b,ref p)!=(journal?"ObjectProperty":"NameProperty") ||
+               (!journal && GamePak.Str(b,ref p)!="IntProperty") ||
+               p>=b.Length || b[p++]!=0 || size<8 || size>b.Length-p)return;
+            int end=p+size,count=GamePak.I(b,p+4);
+            if(GamePak.I(b,p)!=0 || count<0 || count>10000)return;
+            p+=8;
+            var flags=new List<string>();
+            for(int i=0;i<count;i++) {
+                string key=GamePak.Str(b,ref p,end);
+                if(journal)flags.Add("@"+key.Substring(key.LastIndexOf('.')+1));
+                else {
+                    if(p>end-4)return;
+                    if(GamePak.I(b,p)>0)flags.Add("+"+key);
+                    p+=4;
+                }
+            }
+            if(p==end)Unlocked.UnionWith(flags);
+        } catch(InvalidDataException) {
+            // Unrecognized optional NPC data must not invalidate the save or its trail.
+        }
     }
     void ReadActorStates(byte[] b,string raw) {
         // UE4 MapProperty<FGuid,int32>. Check the serialized types and payload length

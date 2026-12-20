@@ -9,6 +9,7 @@ namespace QueensMap {
 sealed class Dekanima {
     public sealed class Platform : Face {}
     public readonly List<Face> Tops=new List<Face>();
+    public readonly IReadOnlyList<(V a,V b,V c)> Collision;
     public readonly Lazy<Task<Patch>> Navigation;
     readonly Dictionary<(int,int),List<Face>> tiles=new Dictionary<(int,int),List<Face>>();
     static int Tile(float v)=>(int)Math.Floor(v/10);
@@ -25,6 +26,7 @@ sealed class Dekanima {
     }
     public bool Intersects(V p,float w,float h)=>p.X+w>=min.X && p.X-w<=max.X && p.Y+h>=min.Y && p.Y-h<=max.Y;
     public Dekanima(IReadOnlyList<Face> ground,List<(V a,V b,V c)> collision) {
+        Collision=collision;
         min=new V(float.MaxValue);max=new V(float.MinValue);
         foreach(var (a,b,c) in collision) {
             min=V.Min(min,V.Min(a,V.Min(b,c)));

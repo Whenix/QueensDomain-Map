@@ -17,6 +17,9 @@ sealed partial class WorldLoader {
     public const int MetalCell=10;
     public readonly WaterMap Water=new WaterMap();
     readonly HashSet<string> eventMeshes=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string,V> terrainOffsets=new Dictionary<string,V>(StringComparer.OrdinalIgnoreCase);
+    public readonly CollisionIndex Collision=new CollisionIndex();
+    const string AltarMesh=Content+"RuinsLevel/Models/Teleporter_Preview_SM.uexp";
     public readonly List<(V a,V b,V c)> DekanimaCollision=new List<(V,V,V)>();
 
     // Match the centre of each walkable polygon to the surface directly beneath it.
@@ -80,7 +83,10 @@ sealed partial class WorldLoader {
             try {
                 var mesh=new Level(pak,header,true);
                 int before=DekanimaCollision.Count;
-                mesh.ReadSurfaceMesh(pak,file,cache,Match,ref collision,ref vertices,streamed?DekanimaCollision:null);
+                bool terrain=terrainOffsets.TryGetValue(id,out var shift) && !streamed && CollisionIndex.Terrain(id);
+                if(id.StartsWith("OW_TP_Chamber_",StringComparison.Ordinal) || file==AltarMesh)terrain=true;
+                mesh.ReadSurfaceMesh(pak,file,cache,Match,ref collision,ref vertices,streamed?DekanimaCollision:null,
+                    terrain?Collision:null,shift);
                 if(streamed && DekanimaCollision.Count>before)eventMeshes.Remove(id);
             } catch(Exception e) when(ResourceError(e)) {Limits|=MapLimit.Materials;}
         }
@@ -89,15 +95,30 @@ sealed partial class WorldLoader {
         if(eventMeshes.Count>0 || !Dekanima.FitsGrid(DekanimaCollision)) {
             DekanimaCollision.Clear();Limits|=MapLimit.Materials;
         }
-        Water.Finish();
+        Water.Finish(Ground);
     }
 
     sealed partial class Level {
-        public void Placements(Dictionary<string,V> offsets,HashSet<string> streamed) {
+        public void Placements(Dictionary<string,V> offsets,HashSet<string> streamed,Dictionary<string,V> terrain,List<Matrix4x4> altars) {
             for(int i=1;i<=count;i++) {
                 if(Name(I(header,Obj(i)+12))!="PersistentLevel")continue;
                 int root=Ref(i,"RootComponent");
                 if(root<=0)continue;
+                // The altar's stone base is a component of the Teleporter
+                // blueprint. Its local origin and orientation match the root.
+                if(Name(I(header,Obj(i)))=="Teleporter_C" && Ref(i,"LocationData")!=0) {
+                    try {
+                        var location=Vector(root,"RelativeLocation");
+                        var origin=Project(location.X,location.Y,location.Z);
+                        var rot=Vector(root,"RelativeRotation");
+                        if(Valid(origin) && Ref(root,"AttachParent")==0 && Vector(root,"RelativeScale3D",V.One)==V.One &&
+                           rot.X==0 && rot.Z==0 && Math.Abs(rot.Y)<36000) {
+                            var transform=Matrix4x4.CreateRotationZ(rot.Y*(float)Math.PI/180);
+                            transform.Translation=origin;altars.Add(transform);
+                        }
+                    } catch(Exception e) when(ResourceError(e)) {}
+                    continue;
+                }
                 var mesh=Name(Ref(root,"StaticMesh"));
                 if(streamed!=null && mesh.StartsWith("ROS_Dek_",StringComparison.OrdinalIgnoreCase)) {
                     if(Ref(root,"AttachParent")!=0 || Vector(root,"RelativeLocation")!=V.Zero ||
@@ -105,13 +126,25 @@ sealed partial class WorldLoader {
                         throw new InvalidDataException("罪恶辑录的地形坐标已变化。");
                     streamed.Add(mesh);
                 }
-                if(mesh.IndexOf("water",StringComparison.OrdinalIgnoreCase)<0 &&
-                   mesh.IndexOf("swamp",StringComparison.OrdinalIgnoreCase)<0)continue;
+                if(mesh.Length==0)continue;
+                bool water=mesh.IndexOf("water",StringComparison.OrdinalIgnoreCase)>=0;
+                if(!water && mesh.IndexOf("swamp",StringComparison.OrdinalIgnoreCase)<0) {
+                    // A prop with missing transform data must not interrupt water or event loading.
+                    try {
+                        if(Ref(root,"AttachParent")!=0 || Vector(root,"RelativeScale3D",V.One)!=V.One ||
+                           Vector(root,"RelativeRotation")!=V.Zero)continue;
+                        var location=Vector(root,"RelativeLocation");
+                        var offset=Project(location.X,location.Y,location.Z);
+                        if(offset.LengthSquared()<16000000 && (offset==V.Zero || !terrain.ContainsKey(mesh)))terrain[mesh]=offset;
+                    } catch(Exception e) when(ResourceError(e)) {}
+                    continue;
+                }
                 if(Ref(root,"AttachParent")!=0 || Name(i).IndexOf("shadow",StringComparison.OrdinalIgnoreCase)>=0)continue;
                 if(Vector(root,"RelativeScale3D",V.One)!=V.One || Vector(root,"RelativeRotation")!=V.Zero)continue;
                 V pos=Vector(root,"RelativeLocation");
                 var v=Project(pos.X,pos.Y,pos.Z);
                 if(!(v.LengthSquared()<16000000))continue;
+                if(!water)terrain[mesh]=v;
                 // Some levels place a second copy 13–40 metres below the rendered water.
                 if(!offsets.TryGetValue(mesh,out var old) || v.Z>old.Z)offsets[mesh]=v;
             }
@@ -141,7 +174,7 @@ sealed partial class WorldLoader {
             return tag=="Stone" || id.Contains("stone") || id.Contains("rock")?Surface.Stone:Surface.Unknown;
         }
 
-        public void ReadSurfaceMesh(IGameAssets pak,string file,Dictionary<string,Surface> cache,Action<V,V,V,Surface> match,ref byte[] collision,ref V[] vertices,List<(V,V,V)> streamed) {
+        public void ReadSurfaceMesh(IGameAssets pak,string file,Dictionary<string,Surface> cache,Action<V,V,V,Surface> match,ref byte[] collision,ref V[] vertices,List<(V,V,V)> streamed,CollisionIndex index,V shift) {
             if(!ids.TryGetValue("MaterialInterface",out int field) || !ids.TryGetValue("ObjectProperty",out int kind) ||
                !ids.ContainsKey("StaticMaterials") || !ids.ContainsKey("BodySetup"))return;
             int setup=0,mesh=0;
@@ -152,7 +185,8 @@ sealed partial class WorldLoader {
             }
             if(setup==0 || mesh==0)return;
             int size=I(header,setup+28);
-            var data=collision=pak.Get(file,I(header,setup+36)-header.Length,size,collision);
+            int start=I(header,setup+36)-header.Length;
+            var data=collision=pak.Get(file,start,size,collision);
             if(size<0 || size>data.Length)throw new InvalidDataException("碰撞数据不完整。");
             // UE 4.27 cooked PhysX triangle mesh, with per-triangle material indices.
             int p=0;
@@ -161,14 +195,27 @@ sealed partial class WorldLoader {
             int flags=I(data,p+16),nv=I(data,p+20),nt=I(data,p+24);
             if((flags!=11 && flags!=3) || nv<3 || nt<1)return;
             p+=28;
+            int positions=start+p;
             int width=flags==11?2:4;
             if(p+12L*nv+(3L*width+2)*nt>size)return;
             if(vertices==null || vertices.Length<nv)vertices=new V[nv];
             float radius=0;
+            var min=new V(float.MaxValue);var max=new V(float.MinValue);
             for(int i=0;i<nv;i++,p+=12) {
                 var v=Project(F(data,p),F(data,p+4),F(data,p+8));
                 if(!(v.LengthSquared()<16000000))return;
+                if(index!=null){min=V.Min(min,v);max=V.Max(max,v);}
                 vertices[i]=v;radius=Math.Max(radius,v.LengthSquared());
+            }
+            // Instanced meshes use local coordinates even when their footprint is small.
+            if(index!=null && (file==AltarMesh || file.Contains("/OW_TP/OW_TP_Chamber_")) && pak is GamePak rooms) {
+                var source=rooms.Location(file);
+                var extent=new V(V.Distance(min,max)*.5f);
+                foreach(var transform in file==AltarMesh?index.Altars:index.Halls) {
+                    var origin=V.Transform((min+max)*.5f,transform);
+                    index.Add(source.path,source.offset+positions,nv,nt,width,null,origin-extent,origin+extent,transform);
+                }
+                if(file==AltarMesh)return;
             }
             // Small props are in local coordinates, unlike the environment sections.
             if(radius<625)return;
@@ -199,6 +246,11 @@ sealed partial class WorldLoader {
                 materials[slot++]=material;
             }
             if(slot!=slots)return;
+            if(index!=null && pak is GamePak game) {
+                var source=game.Location(file);
+                index.Add(source.path,source.offset+positions,nv,nt,width,materials,
+                    min+shift,max+shift,Matrix4x4.CreateTranslation(shift));
+            }
             int end=p+3*nt*width;
             for(int j=0;j<nt;j++,p+=3*width) {
                 int k=BitConverter.ToUInt16(data,end+2*j);

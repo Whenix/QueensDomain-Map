@@ -13,7 +13,7 @@ sealed class LootSample {
 }
 
 // UI-thread owner of player state. A valid live snapshot overrides both true and false
-// for its own GUIDs only. Checkpoints and all other IDs still come from disk.
+// for its own keys only. Checkpoints and all other IDs still come from disk.
 sealed class PlayerProgress {
     public Progress Disk {get;private set;}
     LootSample live;
@@ -40,13 +40,26 @@ sealed class PlayerProgress {
         if(live==null || (live.Fresh(now) && indices==feed.Indices))return false;
         ClearLive();return true;
     }
+    bool Unlocked(string id) {
+        if(id==null)return false;
+        if(live!=null && indices.TryGetValue(id,out int i) && live.Bytes[i]!=2)return live.Bytes[i]!=0;
+        return Disk!=null && Disk.Unlocked.Contains(id);
+    }
     public bool Seen(Landmark mark) {
-        if(mark.Id==null)return false;
-        if(live!=null && mark.IsLoot && indices.TryGetValue(mark.Id,out int i))return live.Bytes[i]!=0;
-        return Disk!=null && Disk.Unlocked.Contains(mark.Id);
+        if(Unlocked(mark.Id))return true;
+        if(mark is Npc npc)return Unlocked(npc.Journal) || Unlocked(npc.Ends);
+        if(mark.Activators==null || mark.Activators.Count==0)return false;
+        foreach(var id in mark.Activators)if(!Unlocked(id))return false;
+        return true;
     }
     public bool Remaining(Landmark mark) {
         if(live==null && (waitingSince.HasValue || Disk==null))return false;
+        if(mark is Npc npc) {
+            if(npc.IsSpirit && !Unlocked(Npc.MirrorReward))return false;
+            if(Seen(npc))return false;
+            if(npc.Requires!=null && !Unlocked(npc.Requires))return false;
+            return npc.AfterQuest==(Unlocked(npc.QuestId) || Unlocked(npc.Quest));
+        }
         if(mark.Contents==null || mark.Contents.Count==0)return !Seen(mark);
         foreach(var child in mark.Contents)if(!Seen(child))return true;
         return false;

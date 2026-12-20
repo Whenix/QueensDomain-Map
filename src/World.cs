@@ -20,8 +20,15 @@ class Landmark {
     public ItemGroup Group;
     public string Id, Area, Name;
     public List<Landmark> Contents;
+    public List<string> Activators;
     public bool IsLoot=>Kind==Kind.Chest || Kind==Kind.Secret || Kind==Kind.Item;
     public string Title=>string.IsNullOrEmpty(Area)?Name:Area+" · "+Name;
+}
+sealed class Npc : Landmark {
+    // The dragon's only reward is MementoMirror. The game increments this on pickup.
+    public const string MirrorReward="+ROSDragonRewardCount";
+    public string QuestId,Quest,Requires,Ends,Journal;
+    public bool IsSpirit,AfterQuest;
 }
 // The two doors share a crossing, but lead to different buildings.
 sealed class Passage : Landmark {
@@ -52,6 +59,7 @@ sealed class World {
     public readonly MapLimit Limits;
     public readonly WaterMap Water;
     public readonly Dekanima Dekanima;
+    public readonly CollisionIndex Collision;
     public readonly (V low,V high) Bounds;
     public float MaxFaceSpanY {get;private set;}
     // Consecutive faces only. Regrouping by spatial cell changes which equal-depth face wins.
@@ -63,7 +71,7 @@ sealed class World {
         MarksByKind=Marks.ToLookup(m=>m.Kind);
         Crossings=MarksByKind[Kind.Passage].OfType<Passage>().Select(p=>p.From).Distinct().ToArray();
         Locations=new ReadOnlyDictionary<string,Landmark>(data.Locations);
-        Water=data.Water;
+        Water=data.Water;Collision=data.Collision;
         blocks=data.Blocks;metal=data.Metal;areaSamples=data.Areas;Limits=data.Limits;
         Bounds=Measure();
         if(data.DekanimaCollision.Count!=0)Dekanima=new Dekanima(Ground,data.DekanimaCollision);

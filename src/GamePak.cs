@@ -76,6 +76,8 @@ sealed class GamePak : IGameAssets,IDisposable {
         } catch { file.Dispose(); throw; }
     }
     public int Length(string key)=>entries.TryGetValue(key,out var entry)?entry.length:0;
+    // Remember only the location of validated, uncompressed collision arrays.
+    public (string path,long offset) Location(string key)=>(file.Name,(long)entries[key].offset+53);
     public byte[] Get(string key,int offset=0,int limit=int.MaxValue,byte[] reuse=null) {
         if(!entries.TryGetValue(key,out var entry)) throw new InvalidDataException("缺少可读地图数据 "+Path.GetFileName(key));
         if(offset<0 || offset>entry.length)throw new InvalidDataException("地图数据偏移无效。");

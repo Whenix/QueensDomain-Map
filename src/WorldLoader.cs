@@ -91,7 +91,7 @@ sealed partial class WorldLoader {
             }
             if(water) {
                 var streamed=id=="760_Dekanima"?eventMeshes:null;
-                try {zone.Placements(placements,streamed);}
+                try {zone.Placements(placements,streamed,terrainOffsets,Collision.Altars);}
                 catch(Exception e) when(ResourceError(e)) {streamed?.Clear();Limits|=MapLimit.Materials;}
             }
             if(landmarks) {
@@ -128,7 +128,11 @@ sealed partial class WorldLoader {
                     bucket.Add((p,zoneName));
                 }
             }
-            foreach(var point in zone.Points(Pickup,names)) {
+            void ReadSpirit(int index,Npc npc) {
+                try {zone.ReadSpirit(pak,index,npc);}
+                catch(Exception e) when(ResourceError(e)) {Limits|=MapLimit.Landmarks;}
+            }
+            foreach(var point in zone.Points(Pickup,names,ReadSpirit)) {
                 if(point.Kind==Kind.Gate || point.Kind==Kind.Crystal) {
                     Locations[point.Id]=point;
                     var pathName=areas[point.Id].FirstOrDefault();
@@ -140,7 +144,7 @@ sealed partial class WorldLoader {
                 }
                 Marks.Add(point);
             }
-            Marks.AddRange(zone.Passages(pak));
+            Marks.AddRange(zone.Passages(pak,Collision.Halls));
         }
     }
     static Dictionary<string,string> Translations(byte[] b) {
@@ -216,7 +220,7 @@ sealed partial class WorldLoader {
             p+=49;
             return new V(BodyFloat(p),BodyFloat(p+4),BodyFloat(p+8));
         }
-        public IEnumerable<Passage> Passages(IGameAssets pak) {
+        public IEnumerable<Passage> Passages(IGameAssets pak,List<Matrix4x4> instances) {
             const string type="OW_TP_Building_00_BP_C";
             if(!ids.ContainsKey(type))yield break;
             var blueprint=new Level(pak,Content+"OtherWorld/OW_TP/OW_TP_Building_00_BP.uasset");
@@ -244,6 +248,8 @@ sealed partial class WorldLoader {
                 var yaw=Matrix4x4.CreateRotationZ(rotation.Y*(float)(Math.PI/180));
                 V Place(V offset)=>origin+V.Transform(offset,yaw);
                 halls.Add(i,(new Landmark{Kind=Kind.Passage,Point=Place(crossing)},Place(left),Place(right)));
+                var transform=yaw;transform.Translation=origin;
+                instances.Add(transform);
             }
             foreach(var hall in halls) {
                 var h=hall.Value;
@@ -312,7 +318,38 @@ sealed partial class WorldLoader {
                 _=>ItemGroup.None
             };
         }
-        public IEnumerable<Landmark> Points(Func<string,(string title,ItemGroup group)> pickup,Dictionary<string,string> translations) {
+        // Some doors persist the switches instead of the wall. Export order varies by level.
+        Dictionary<int,List<string>> WallActivators() {
+            var links=new Dictionary<int,List<string>>();
+            if(!ids.ContainsKey("ActivatableMode"))return links;
+            for(int i=1;i<=count;i++) {
+                string field=Name(I(header,Obj(i))) switch {
+                    "DaggerButton_DamageTarget_C" or "DamageTarget_BP_C"=>"ActivationTargets",
+                    "AquaLever_00_C" or "MausoLever_00_C" or "SecretWall_C" or
+                    "Jigeki_Rune_BP_C" or "Puwema_Rune_BP_C" or "SipehaRune_BP_C" or "Wodaso_Rune_BP_C"=>"ActivatableTargets",
+                    "Gargoyle_Switch_C"=>"ThingsToActivate",
+                    "LIB_BookRecepticle_BP_C"=>"ActivationTarget",
+                    _=>null
+                };
+                if(field==null)continue;
+                string id=GuidOf(i);
+                if(id==null)continue;
+                int q=Field(i,field,"ArrayProperty");
+                if(q<0)continue;
+                int n=BodyInt(q+33);
+                if(n<1 || n>(BodyInt(q+16)-4)/4)continue;
+                for(int k=0;k<n;k++) {
+                    int target=BodyInt(q+37+4*k);
+                    if(target<=0 || target>count || target==i || Name(I(header,Obj(target)))!="SecretWall_C")continue;
+                    if(!links.TryGetValue(target,out var list))links[target]=list=new List<string>();
+                    if(!list.Contains(id))list.Add(id);
+                }
+            }
+            return links;
+        }
+        public IEnumerable<Landmark> Points(Func<string,(string title,ItemGroup group)> pickup,Dictionary<string,string> translations,Action<int,Npc> readSpirit) {
+            var activators=WallActivators();
+            var quests=NpcQuests();
             var loose=new Dictionary<int,Landmark>();
             var inside=new HashSet<int>();
             for(int i=1;i<=count;i++) {
@@ -327,8 +364,9 @@ sealed partial class WorldLoader {
                     !type.Contains("Lever") && !type.Contains("Switch") && !type.Contains("Broken")) {point.Kind=Kind.Lift;point.Name="升降机";}
                 else if(Name(I(header,Obj(i)+12))=="PersistentLevel") {
                     if(Ref(i,"LookAtPlayerArea")>0 && Ref(i,"InteractBox")>0) {
-                        point.Kind=Kind.Npc;
-                        point.Name=Text("name",translations,i)??Text("Name",translations,i);
+                        // The kicked scientist is a prop. Its GetInteractInfo always returns false.
+                        if(type=="Scientist_Kicked_NPC_C")continue;
+                        point=new Npc{Kind=Kind.Npc,Name=Text("name",translations,i)??Text("Name",translations,i)};
                     } else {
                         point.Kind=Kind.Item;(point.Name,point.Group)=pickup(type);
                     }
@@ -350,7 +388,17 @@ sealed partial class WorldLoader {
                     point.Point+=Project(BodyFloat(offset),BodyFloat(offset+4),BodyFloat(offset+8));
                 }
                 if(!Valid(point.Point)) continue;
-                if(point.Kind==Kind.Npc){yield return point;continue;}
+                if(point is Npc npc) {
+                    if(quests.TryGetValue(parent,out var quest))
+                        (npc.QuestId,npc.Quest,npc.AfterQuest)=quest;
+                    if(type=="ChefCrowEvent_NPC_C") {
+                        npc.Quest="+ChefCrowDropoffEventComplete";
+                        npc.Ends="+PlayerReachedKitchen";
+                    }
+                    npc.IsSpirit=type.Contains("Ghost");
+                    if(npc.IsSpirit)readSpirit(i,npc);
+                    yield return npc;continue;
+                }
                 if(point.Kind==Kind.Crystal || point.Kind==Kind.Gate) {
                     point.Id=Name(Ref(i,"LocationData")); if (point.Id=="") continue;
                 } else {
@@ -358,6 +406,12 @@ sealed partial class WorldLoader {
                 }
                 if(point.Kind==Kind.Item){if(point.Id!=null)loose[i]=point;continue;}
                 if(point.IsLoot) {
+                    if(point.Kind==Kind.Secret && activators.TryGetValue(i,out var switches)) {
+                        int mode=Field(i,"ActivatableMode","BoolProperty");
+                        int required=Field(i,"ActivationCountRequirement","IntProperty");
+                        if(mode>=0 && body[mode+24]!=0 && switches.Count==(required<0?1:BodyInt(required+25)))
+                            point.Activators=switches;
+                    }
                     int q=Field(i,point.Kind==Kind.Chest?"ActorsToActivateOnOpen":"ActivatableTargets","ArrayProperty");
                     if(q>=0) {
                         int num=BodyInt(q+33);

@@ -38,6 +38,20 @@ sealed class DepthRange {
         Low=(int)Math.Max(Min,Math.Min(Max-1,bottom));
         High=(int)Math.Max(Low+1,Math.Min(Max,route.World.Water.Ceiling(point.Z)));
     }
+    public void Follow3D(Vector3 player,float ceiling) {
+        anchor=player;
+        if(!Automatic || Dragging)return;
+        Low=Math.Max(Min,Math.Min(Max-1,(int)Math.Floor(player.Z-Terrain3D.Below)));
+        High=(int)Math.Max(Low+1,Math.Min(Max,Math.Floor(ceiling)));
+    }
+    public void NudgeTop(float floor,int direction) {
+        if(Dragging || direction==0)return;
+        if(direction<0 && High==Max) {
+            int start=(int)Math.Floor(floor+Terrain3D.Above);
+            direction=Math.Min(direction,start-High);
+        }
+        Adjust(Part.Upper,Low,High,direction);
+    }
     public void Reset(){End();Automatic=true;wheelRemainder=0;Track(anchor);}
     public void ShowAll(){End();Automatic=false;wheelRemainder=0;Low=Min;High=Max;}
     public void Layout(Size size) {
