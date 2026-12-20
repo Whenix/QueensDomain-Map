@@ -16,6 +16,8 @@ sealed partial class WorldLoader {
     public readonly Dictionary<(int,int),List<Face>> Metal=new Dictionary<(int,int),List<Face>>();
     public const int MetalCell=10;
     public readonly WaterMap Water=new WaterMap();
+    readonly HashSet<string> eventMeshes=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    public readonly List<(V a,V b,V c)> DekanimaCollision=new List<(V,V,V)>();
 
     // Match the centre of each walkable polygon to the surface directly beneath it.
     void ReadSurfaces(IGameAssets pak,Dictionary<string,V> placements,byte[] collision) {
@@ -69,26 +71,40 @@ sealed partial class WorldLoader {
             string id=Path.GetFileNameWithoutExtension(file);
             placed=placements.TryGetValue(id,out waterOffset);
             int length=pak.Length(file);
-            if(length<28 || (!placed && length<22000))continue;
+            bool streamed=eventMeshes.Contains(id);
+            if(length<28 || (!placed && !streamed && length<22000))continue;
             ocean=id=="RuinsLevel_00_Part_00_water";
             forest=id=="SZ_Part_S1_00_Water_01_SM";
             string header=Path.ChangeExtension(file,"uasset");
             if(!pak.Has(header) || file.Contains("/Intro/") || file.Contains("PPC") || file.Contains("_Sky_"))continue;
             try {
                 var mesh=new Level(pak,header,true);
-                mesh.ReadSurfaceMesh(pak,file,cache,Match,ref collision,ref vertices);
+                int before=DekanimaCollision.Count;
+                mesh.ReadSurfaceMesh(pak,file,cache,Match,ref collision,ref vertices,streamed?DekanimaCollision:null);
+                if(streamed && DekanimaCollision.Count>before)eventMeshes.Remove(id);
             } catch(Exception e) when(ResourceError(e)) {Limits|=MapLimit.Materials;}
+        }
+        // A changed coordinate scale can turn a single triangle into millions of grid cells.
+        // Discard the whole patch if a mesh is missing or the footprint is implausible.
+        if(eventMeshes.Count>0 || !Dekanima.FitsGrid(DekanimaCollision)) {
+            DekanimaCollision.Clear();Limits|=MapLimit.Materials;
         }
         Water.Finish();
     }
 
     sealed partial class Level {
-        public void WaterPlacements(Dictionary<string,V> offsets) {
+        public void Placements(Dictionary<string,V> offsets,HashSet<string> streamed) {
             for(int i=1;i<=count;i++) {
                 if(Name(I(header,Obj(i)+12))!="PersistentLevel")continue;
                 int root=Ref(i,"RootComponent");
                 if(root<=0)continue;
                 var mesh=Name(Ref(root,"StaticMesh"));
+                if(streamed!=null && mesh.StartsWith("ROS_Dek_",StringComparison.OrdinalIgnoreCase)) {
+                    if(Ref(root,"AttachParent")!=0 || Vector(root,"RelativeLocation")!=V.Zero ||
+                       Vector(root,"RelativeScale3D",V.One)!=V.One || Vector(root,"RelativeRotation")!=V.Zero)
+                        throw new InvalidDataException("罪恶辑录的地形坐标已变化。");
+                    streamed.Add(mesh);
+                }
                 if(mesh.IndexOf("water",StringComparison.OrdinalIgnoreCase)<0 &&
                    mesh.IndexOf("swamp",StringComparison.OrdinalIgnoreCase)<0)continue;
                 if(Ref(root,"AttachParent")!=0 || Name(i).IndexOf("shadow",StringComparison.OrdinalIgnoreCase)>=0)continue;
@@ -125,7 +141,7 @@ sealed partial class WorldLoader {
             return tag=="Stone" || id.Contains("stone") || id.Contains("rock")?Surface.Stone:Surface.Unknown;
         }
 
-        public void ReadSurfaceMesh(IGameAssets pak,string file,Dictionary<string,Surface> cache,Action<V,V,V,Surface> match,ref byte[] collision,ref V[] vertices) {
+        public void ReadSurfaceMesh(IGameAssets pak,string file,Dictionary<string,Surface> cache,Action<V,V,V,Surface> match,ref byte[] collision,ref V[] vertices,List<(V,V,V)> streamed) {
             if(!ids.TryGetValue("MaterialInterface",out int field) || !ids.TryGetValue("ObjectProperty",out int kind) ||
                !ids.ContainsKey("StaticMaterials") || !ids.ContainsKey("BodySetup"))return;
             int setup=0,mesh=0;
@@ -156,6 +172,17 @@ sealed partial class WorldLoader {
             }
             // Small props are in local coordinates, unlike the environment sections.
             if(radius<625)return;
+            int Index(int offset)=>width==2?BitConverter.ToUInt16(data,offset):I(data,offset);
+            if(streamed!=null) {
+                // Include vertical walls and undersides, even when the material is unknown.
+                if(nt>65536-streamed.Count)throw new InvalidDataException();
+                for(int j=0;j<nt;j++,p+=3*width) {
+                    int a=Index(p),b=Index(p+width),c=Index(p+2*width);
+                    if((uint)a>=nv || (uint)b>=nv || (uint)c>=nv)throw new InvalidDataException();
+                    streamed.Add((vertices[a],vertices[b],vertices[c]));
+                }
+                return;
+            }
             var raw=pak.Get(file,I(header,mesh+36)-header.Length,Math.Min(65536,I(header,mesh+28)));
             if(raw.Length<37 || I(raw,0)!=ids["StaticMaterials"])return;
             int slots=I(raw,33),length=I(raw,16);
@@ -173,7 +200,6 @@ sealed partial class WorldLoader {
             }
             if(slot!=slots)return;
             int end=p+3*nt*width;
-            int Index(int offset)=>width==2?BitConverter.ToUInt16(data,offset):I(data,offset);
             for(int j=0;j<nt;j++,p+=3*width) {
                 int k=BitConverter.ToUInt16(data,end+2*j);
                 if(k>=slots || materials[k]==Surface.Unknown)continue;

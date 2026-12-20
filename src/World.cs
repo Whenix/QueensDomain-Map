@@ -51,6 +51,7 @@ sealed class World {
     readonly Dictionary<(int,int),List<(V point,string area)>> areaSamples;
     public readonly MapLimit Limits;
     public readonly WaterMap Water;
+    public readonly Dekanima Dekanima;
     public readonly (V low,V high) Bounds;
     public float MaxFaceSpanY {get;private set;}
     // Consecutive faces only. Regrouping by spatial cell changes which equal-depth face wins.
@@ -65,6 +66,7 @@ sealed class World {
         Water=data.Water;
         blocks=data.Blocks;metal=data.Metal;areaSamples=data.Areas;Limits=data.Limits;
         Bounds=Measure();
+        if(data.DekanimaCollision.Count!=0)Dekanima=new Dekanima(Ground,data.DekanimaCollision);
     }
     // XY frames terrain and travel points. Depth includes sea level, platform centres and all marks.
     (V low,V high) Measure() {

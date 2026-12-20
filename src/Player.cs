@@ -22,6 +22,7 @@ class Pose {
     public (uint generation,int? slot) Save;
     public LootSample Loot;
     public bool Menu=>(Flags&1)!=0;
+    public bool Dekanima=>(Flags&8)!=0;
     public int Tick=Environment.TickCount;
     public Pose(float x,float y,float z,float angle) {Point=World.Project(x,y,z); Yaw=angle;}
     public bool Valid => World.Valid(Point) && Math.Abs(Yaw)<100000;
@@ -96,9 +97,9 @@ class Receiver {
                     using(var reader=new BinaryReader(pipe,Encoding.UTF8,true))
                     while(current==session) {
                         var packet=reader.ReadBytes(17);
-                        if(packet.Length!=17 || packet[16]>7)break;
+                        if(packet.Length!=17 || packet[16]>15)break;
                         var next=new Pose(BitConverter.ToSingle(packet,0),BitConverter.ToSingle(packet,4),
-                            BitConverter.ToSingle(packet,8),BitConverter.ToSingle(packet,12)){Flags=(byte)(packet[16]&1)};
+                            BitConverter.ToSingle(packet,8),BitConverter.ToSingle(packet,12)){Flags=packet[16]};
                         if(!next.Valid)break;
                         if((packet[16]&4)!=0) {
                             uint generation=reader.ReadUInt32();
@@ -106,6 +107,7 @@ class Receiver {
                             if(generation==0 || slot<Pose.NoActiveSave || slot>9999)break;
                             next.Save=(generation,slot);
                         }
+                        if(next.Dekanima && (next.Save.slot==null || next.Save.slot==Pose.NoActiveSave))break;
                         if((packet[16]&2)!=0) {
                             int length=reader.ReadUInt16();
                             if(length<17 || length>LootFeed.MaxBytes)break;

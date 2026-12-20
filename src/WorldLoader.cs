@@ -90,8 +90,9 @@ sealed partial class WorldLoader {
                 continue;
             }
             if(water) {
-                try {zone.WaterPlacements(placements);}
-                catch(Exception e) when(ResourceError(e)) {Limits|=MapLimit.Materials;}
+                var streamed=id=="760_Dekanima"?eventMeshes:null;
+                try {zone.Placements(placements,streamed);}
+                catch(Exception e) when(ResourceError(e)) {streamed?.Clear();Limits|=MapLimit.Materials;}
             }
             if(landmarks) {
                 try {ReadLandmarks(zone,id);}

@@ -591,6 +591,8 @@ sealed class Explorer:Form {
             route.Set(null);view.Stack.Reset();hover=null;
             large.Hits.Clear();mini.Hits.Clear();
         }
+        if(live!=null)changed|=route.SetTerrain(live.Dekanima);
+        changed|=route.TerrainReady;
         if(session.Restarted || disk!=session.State.Disk)Stats();
         view.Live=live!=null;
         view.Player=p;
@@ -625,7 +627,7 @@ sealed class Explorer:Form {
     string previous;
     void Report(bool gameFocused,Pose player) {
         string identity=player==null?"offline":player.Save.slot==null?"legacy":player.Save.slot<0?"unknown":"known";
-        string state=$"connected={player!=null} gameFocus={gameFocused} paused={player?.Menu==true} mini={overlay.Visible} map={Visible} keyConflict={anyFailed} lootSync={session.State.Connected} slot={identity} save={session.Issue} bound={session.State.Disk!=null} mapLimits={world.Limits}";
+        string state=$"connected={player!=null} gameFocus={gameFocused} paused={player?.Menu==true} mini={overlay.Visible} map={Visible} keyConflict={anyFailed} lootSync={session.State.Connected} slot={identity} save={session.Issue} bound={session.State.Disk!=null} mapLimits={world.Limits} dekanima={route.Terrain!=null}";
         if(state==previous && !overlay.TimingsReady)return;
         string timings=overlay.TakeTimings();
         try {

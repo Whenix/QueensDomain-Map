@@ -95,6 +95,7 @@ sealed class MapArt : IDisposable {
     V anchor,trailAnchor;
     float lastFloor,lastScale,lastLower,lastUpper;
     bool lastMode,lastWorld,wholeTrail;
+    Dekanima lastTerrain;
     public void Dispose(){
         backdrop?.Dispose();trailLayer?.Dispose();backdrop=trailLayer=null;cachedCount=0;
         miniTrail?.Dispose();miniTrail=null;
@@ -150,7 +151,7 @@ sealed class MapArt : IDisposable {
         return true;
     }
     int CachedGround(Graphics g,bool cacheTrail) {
-        bool rangeChanged=lastLower!=Lower || lastUpper!=Upper || lastWater!=waterRange;
+        bool rangeChanged=lastLower!=Lower || lastUpper!=Upper || lastWater!=waterRange || lastTerrain!=Route.Terrain;
         bool floorChanged=rangeChanged || lastFloor!=FloorZ || lastMode!=LimitToFloor || lastWorld!=WorldView;
         var state=g.Save();
         try {
@@ -172,7 +173,7 @@ sealed class MapArt : IDisposable {
             }
         } finally {g.Restore(state);}
         lastScale=Scale;lastFloor=FloorZ;lastMode=LimitToFloor;lastWorld=WorldView;
-        lastLower=Lower;lastUpper=Upper;lastWater=waterRange;
+        lastLower=Lower;lastUpper=Upper;lastWater=waterRange;lastTerrain=Route.Terrain;
         return cacheTrail?cachedCount-1:0;
     }
     Point PrepareMini(bool floorChanged,bool redraw) {
@@ -359,6 +360,8 @@ sealed class MapArt : IDisposable {
             foreach(var f in World.NearMetal(Center.X,y,w,half))Add(f,false);
             foreach(int i in World.Near(Center.X,y,w,half))Add(World.Ground[i],true);
         }
+        if(Route.Terrain!=null && Route.Terrain.Intersects(Center,w,h))
+            foreach(var f in Route.Terrain.Tops)Add(f,false);
         int Shade(Face f,int k)=>f.Material==Surface.DeepWater?TerrainInk.Depth(f.Center.Z-focus,LimitToFloor):k;
         // Keep distant regions legible in the world view without changing which floor is on top.
         int shadeLimit=FloorZ<low || FloorZ>high?32:

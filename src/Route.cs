@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Threading.Tasks;
 
 namespace QueensMap {
 using V=Vector3;
@@ -14,8 +15,19 @@ class Route {
     V? lastWaterPoint;
     float lastWaterLevel;
     float remaining;
+    public Dekanima Terrain {get;private set;}
+    Dekanima.Patch patch;
+    Task<Dekanima.Patch> pending;
+    public bool TerrainReady=>pending!=null && pending.IsCompleted;
     public Route(World world){World=world;}
-    // Both cameras query the same static terrain at the player's feet.
+    public bool SetTerrain(bool active) {
+        var terrain=active?World.Dekanima:null;
+        if(Terrain==terrain)return false;
+        Terrain=terrain;lastWaterPoint=null;
+        Set(Goal);
+        return true;
+    }
+    // Both cameras query the same terrain at the player's feet.
     public float WaterBelow(V point) {
         if(lastWaterPoint==point)return lastWaterLevel;
         lastWaterLevel=World.Water.Below(point,this);
@@ -70,11 +82,13 @@ class Route {
         }
         foreach(var face in World.NearMetal(p.X,p.Y,0,0))Consider(face);
         foreach(int i in World.Near(p.X,p.Y,0,0))Consider(World.Ground[i]);
+        var platforms=Terrain?.At(p);
+        if(platforms!=null)foreach(var face in platforms)Consider(face);
         return selected;
     }
     public V Snap(V p,bool only,float low=float.MinValue,float high=float.MaxValue) {
         var visible=SurfaceAt(p,only,low,high);
-        if(visible!=null)return new V(p.X,p.Y,visible.Center.Z);
+        if(visible!=null)return new V(p.X,p.Y,visible is Dekanima.Platform?WaterMap.HeightAt(visible,p):visible.Center.Z);
         float best=80,range=(float)Math.Sqrt(best);
         V closest=p;
         foreach(int i in World.Near(p.X,p.Y,range,range)) {
@@ -88,6 +102,8 @@ class Route {
     }
     public void Set(V? goal) {
         Goal=goal;Path.Clear();previous=-1;lastFrom=null;Status="";
+        patch=null;
+        pending=goal.HasValue?Terrain?.Navigation.Value:null;
         end=goal.HasValue?Nearest(goal.Value):-1;
     }
     void MoveStart(V from) {
@@ -96,15 +112,23 @@ class Route {
     }
     public void Update(V from) {
         if(!Goal.HasValue || lastFrom==from)return;
-        lastFrom=from;
         var to=Goal.Value;
+        if(pending!=null) {
+            if(!pending.IsCompleted){Status="正在计算新地形的通路";return;}
+            if(pending.Status!=TaskStatus.RanToCompletion){Status="新地形无法读取";pending=null;end=-1;return;}
+            patch=pending.Result;pending=null;
+            end=patch.Nearest(to,end);
+        }
+        lastFrom=from;
         int start=Nearest(from);
+        if(patch!=null)start=patch.Nearest(from-.9f*V.UnitZ,start);
         if(start==previous && Path.Count>0){MoveStart(from);return;}
         if(start==previous && Status!="")return;
         previous=start;Path.Clear();
         Status="未找到连通路线";
-        if(start<0 || end<0)return;
-        var target=World.Ground[end].Center;
+        if(start<0 || end<0 || (patch!=null && patch.Separated(start,end)))return;
+        var graph=patch?.Faces??World.Ground;
+        var target=graph[end].Center;
         var frontier=new SortedSet<(float priority,int node,float cost)>();
         var visits=new Dictionary<int,(float cost,int parent,V mid)>{{start,(0,-1,V.Zero)}};
         frontier.Add((0,start,0));
@@ -119,9 +143,9 @@ class Route {
                 MoveStart(from);
                 return;
             }
-            var f=World.Ground[i];
+            var f=graph[i];
             foreach(var edge in f.Next) {
-                V next=World.Ground[edge.index].Center;
+                V next=graph[edge.index].Center;
                 float price=entry.cost+V.Distance(f.Center,edge.through)+V.Distance(edge.through,next);
                 if(visits.TryGetValue(edge.index,out var known) && known.cost<=price)continue;
                 visits[edge.index]=(price,i,edge.through);

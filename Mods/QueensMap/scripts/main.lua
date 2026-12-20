@@ -37,6 +37,7 @@ local watch, session, length, previousCount, lastMatched
 local cooldown, refresh, warned = 0, 0, false
 local generation, lastKey, lastSlot = 0, nil, nil
 local utils
+local terrainTicks, dekanima, terrainWarned = 0, false, false
 
 -- Resolve the player's world, not the first GameInstance (which may be a render world).
 local function gameInstance(pawn)
@@ -93,8 +94,14 @@ local function identity(pawn)
         if not resolved then generation = generation % 0xffffffff + 1 end
         lastKey, lastSlot = key, slot
         previousCount, lastMatched, refresh, cooldown = nil, nil, 0, 0
+        terrainTicks, dekanima = 0, false
     end
     return save, slot
+end
+
+-- The egg loads the extra level. The dragon's death is a separate event.
+local function terrainActive(pawn)
+    return utils:GetNamedSaveData(pawn, FName("DekanimaEventState"), {}) > 0
 end
 
 local function lootStatus(save)
@@ -167,6 +174,18 @@ local function sample()
         menuError = true
     end
     local save, slot = identity(pawn)
+    if save and terrainTicks <= 0 then
+        local ok, active = pcall(terrainActive, pawn)
+        if ok then
+            dekanima = active
+        elseif not terrainWarned then
+            print("[QueensMap] Terrain state unavailable: " .. tostring(active) .. "\n")
+            terrainWarned = true
+        end
+        terrainTicks = 11
+    else
+        terrainTicks = terrainTicks - 1
+    end
     local loot
     if save and watchPath and cooldown <= 0 then
         cooldown = 5
@@ -179,7 +198,7 @@ local function sample()
     else
         cooldown = cooldown - 1
     end
-    local flags = 4 + (valid and shown and 1 or 0) + (loot and 2 or 0)
+    local flags = 4 + (valid and shown and 1 or 0) + (loot and 2 or 0) + (dekanima and 8 or 0)
     local packet = string.pack("<ffffBI4i4", p.X, p.Y, p.Z, r.Yaw, flags, generation, slot)
     if loot then packet = packet .. string.pack("<s2", loot) end
     -- One sample per connection, always smaller than the viewer's pipe buffer.
