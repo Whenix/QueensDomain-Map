@@ -4,8 +4,8 @@
 
 | 下载 | 适合谁 |
 | --- | --- |
-| **[全整合版 1.3.2](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.2/QueensMap-1.3.2.zip)**（约 149 MB） | 第一次安装，或不确定电脑上有没有装过运行库的玩家 |
-| **[仅插件版 1.3.2](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.2/QueensMap-1.3.2-Plugin.zip)**（约 95 KB） | 已装好 UE4SS 和运行库，或想给旧版补上更新工具的玩家 |
+| **[全整合版 1.3.3](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.3/QueensMap-1.3.3.zip)**（约 149 MB） | 第一次安装，或不确定电脑上有没有装过运行库的玩家 |
+| **[仅插件版 1.3.3](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.3/QueensMap-1.3.3-Plugin.zip)**（约 99 KB） | 已装好 UE4SS 和运行库，或想给旧版补上更新工具的玩家 |
 
 两个安装包都带有 **一键安装.cmd** 和 **一键更新.cmd**，选一个下载即可。
 
@@ -40,6 +40,8 @@
 
 ## 走过的路和隐藏提示
 
+按 **M** 打开大地图，勾选 **开启足迹保留**，每个存档会保留最近 **2 公里**的路线。传送的距离不计入，手动标记单独保留。未勾选时，地图只显示最近 10 秒的足迹。
+
 NPC 图标代表可能出现的位置，是否在场取决于剧情。
 
 ![默认大地图，隐藏 NPC 和物品](大地图预览.png)
@@ -48,7 +50,7 @@ NPC 图标代表可能出现的位置，是否在场取决于剧情。
 
 ## 技术架构
 
-以下说明对应 [1.3.2 正式版](https://github.com/Whenix/QueensDomain-Map/releases/tag/v1.3.2)，包括自动分层、大地图缓存和广角下的并行绘制。
+以下说明对应 [1.3.3 正式版](https://github.com/Whenix/QueensDomain-Map/releases/tag/v1.3.3)。
 
 ```mermaid
 flowchart LR
@@ -67,7 +69,7 @@ flowchart LR
 
 [Lua 脚本](Mods/QueensMap/scripts/main.lua)在游戏里启动独立的 Windows 程序 `QueensMap.exe`。[接收端](src/Player.cs)先核对管道另一端的游戏进程 ID，再读取角色位置、朝向、菜单状态和存档槽位。开启物品提示后，脚本还会同步拾取状态。
 
-[MapSession](src/MapSession.cs) 在后台核对存档，切换角色或读档时丢弃上一轮未返回的结果。归属未确认时，地图先单独保存[足迹和标记](src/TrailStore.cs)。传送时，[足迹](src/Trail.cs)会在起点和落点之间断开，避免画出一条穿墙的直线。
+[MapSession](src/MapSession.cs) 在后台核对存档，切换角色或读档时丢弃上一轮未返回的结果。[存档扫描](src/Progress.cs)会跳过游戏自动生成的备份。归属未确认时，地图先单独保存[足迹和标记](src/TrailStore.cs)。传送时，[足迹](src/Trail.cs)会在起点和落点之间断开，避免画出一条穿墙的直线。
 
 ### 道路、楼层和寻路
 
@@ -80,12 +82,13 @@ flowchart LR
 | 操作 | 绘制过程 |
 | --- | --- |
 | 按 M 展开或收起 | [两个窗口](src/App.cs)共用世界数据和角色状态，各自保留中心、比例尺和底图缓存。再次展开时，只要视角和图层仍符合缓存条件，就能沿用上次的底图。 |
+| 小地图跟随角色移动 | 保留的足迹超过 2,048 条时，[小地图](src/TrailTiles.cs)最多缓存四块足迹图。缓存有效时，越过边界只补画视野内缺少的分块。裁掉旧足迹后会重建缓存。 |
 | 拖动 | [MapArt](src/MapArt.cs) 在视口外多画一圈地形。移动量落在这圈余量内时，直接平移底图。越界后重新绘制，把余量扩到 96 像素。 |
 | 滚轮缩放或调整高度 | 比例尺或显示范围变化后，按新视角重新投影地形。路线、地标和角色箭头单独叠加。开启足迹保留且超过 2,048 个采样点时，大地图把已有足迹画进底图，再补画新增的线段。 |
 
 [World](src/World.cs) 按原始顺序把地形面分批，预先算好每批的边界。广角下，绘图程序能整批跳过视野外的地形，同时保留同一高度下的遮挡顺序。
 
-海面和街道的绘制开销相差很大。[MapArt](src/MapArt.cs) 根据各行预计可见的地形面数量，把画面横向分成最多四个区域并行绘制。每个区域都有独立的缓冲区。[TerrainInk](src/TerrainInk.cs) 先在整幅图的坐标系里把顶点取整，再减去区域的纵向偏移，避免拼接处错开一个像素。最后用 Windows GDI 的 `GradientFill` 批量填充三角形，再合成底图。
+海面和街道的绘制开销相差很大。[MapArt](src/MapArt.cs) 根据各行预计可见的地形面数量，把画面横向分成最多四个区域并行绘制。每个区域都有独立的缓冲区。[TerrainInk](src/TerrainInk.cs) 先在整幅图的坐标系里把顶点取整，再减去区域的纵向偏移，避免拼接处错开一个像素。广角下，地形密集的区域用扫描线逐行填色，较大的渐变三角形仍交给 Windows GDI 绘制。
 
 ## 许可与依赖
 

@@ -219,4 +219,4 @@ else
         return false
     end)
 end
-print("[QueensMap] 1.3.2 ready. M opens the world map.\n")
+print("[QueensMap] 1.3.3 ready. M opens the world map.\n")
