@@ -7,7 +7,6 @@ namespace QueensMap {
 using V=Vector3;
 
 sealed class Trail {
-    const int MaxSamples=60000;
     public const int LifetimeMs=10000;
     readonly TrailStore store;
     TrailData data=new TrailData();
@@ -60,7 +59,7 @@ sealed class Trail {
             if(split || distance>10)data.Samples.Add(V.Zero);
         }
         data.Samples.Add(pos);dirty=true;
-        if(data.Samples.Count>MaxSamples){data.Samples.RemoveRange(0,5000);Revision++;}
+        if(data.Trim())Revision++;
     }
     public bool Pin(V pos) {
         if(!Available || Slot==null || (!World.Valid(pos) && pos!=V.Zero))return false;
@@ -83,13 +82,10 @@ sealed class Trail {
         if(incoming==null)return false;
         Adopt(slot,incoming);return true;
     }
-    static void Trim(TrailData track) {
-        if(track.Samples.Count>MaxSamples)track.Samples.RemoveRange(0,track.Samples.Count-MaxSamples);
-    }
     void Adopt(string slot,TrailData incoming) {
-        Trim(incoming);
+        dirty=incoming.Trim();
         Slot=slot;data=incoming;Samples=data.Samples.AsReadOnly();Revision++;
-        dirty=false;Available=true;
+        Available=true;
     }
     public bool Bind(string slot,string legacy=null) {
         if(Slot==slot)return Save();
@@ -100,8 +96,8 @@ sealed class Trail {
         if(merged.Samples.Count>0 && Samples.Count>0)merged.Samples.Add(V.Zero);
         merged.Samples.AddRange(data.Samples);
         foreach(var pin in Pins)if(!merged.Pins.Any(m=>V.DistanceSquared(m.Point,pin.Point)<9))merged.Pins.Add(pin);
-        Trim(merged);
-        if((Samples.Count>0 || Pins.Count>0) && !store.Write(slot,merged))return false;
+        bool trimmed=merged.Trim();
+        if((trimmed || Samples.Count>0 || Pins.Count>0) && !store.Write(slot,merged))return false;
         string pending=Slot;
         Adopt(slot,merged);
         store.RemovePending(pending);

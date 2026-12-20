@@ -377,13 +377,13 @@ sealed class Explorer:Form {
             Size=new Size(130,28),Checked=trail.Keep,ForeColor=White,FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand};
         var duration=LabelAt("",319,23,Muted,12);
         duration.SetBounds(152,319,95,23);
-        duration.Text=trail.Keep?"长期记录":"最近 10 秒";
+        duration.Text=trail.Keep?"最近 2 公里":"最近 10 秒";
         keep.CheckedChanged+=(o,e)=>{
             preferenceWarning=trail.SetKeep(keep.Checked)?null:"足迹偏好无法保存，本次切换仍然有效。";
-            duration.Text=trail.Keep?"长期记录":"最近 10 秒";
+            duration.Text=trail.Keep?"最近 2 公里":"最近 10 秒";
             map.Invalidate();updateMini=true;
         };
-        keep.MouseEnter+=(o,e)=>map.Hint("关闭时只显示最近 10 秒的足迹。已保存的足迹和手动标记会保留。");
+        keep.MouseEnter+=(o,e)=>map.Hint("开启后保留最近 2 公里的足迹，传送不计距离。关闭时只显示最近 10 秒，手动标记始终保留。");
         keep.MouseLeave+=(o,e)=>map.Hint(null);
         bar.Controls.Add(keep);
         var prefs=new LootPreferences(trail.DirectoryPath);
