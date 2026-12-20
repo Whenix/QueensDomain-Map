@@ -4,8 +4,8 @@
 
 | 下载 | 适合谁 |
 | --- | --- |
-| **[全整合版 1.3.3](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.3/QueensMap-1.3.3.zip)**（约 149 MB） | 第一次安装，或不确定电脑上有没有装过运行库的玩家 |
-| **[仅插件版 1.3.3](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.3/QueensMap-1.3.3-Plugin.zip)**（约 99 KB） | 已装好 UE4SS 和运行库，或想给旧版补上更新工具的玩家 |
+| **[全整合版 1.3.4](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.4/QueensMap-1.3.4.zip)**（约 149 MB） | 第一次安装，或不确定电脑上有没有装过运行库的玩家 |
+| **[仅插件版 1.3.4](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.3.4/QueensMap-1.3.4-Plugin.zip)**（约 99 KB） | 已装好 UE4SS 和运行库，或想给旧版补上更新工具的玩家 |
 
 两个安装包都带有 **一键安装.cmd** 和 **一键更新.cmd**，选一个下载即可。
 
@@ -42,6 +42,8 @@
 
 按 **M** 打开大地图，勾选 **开启足迹保留**，每个存档会保留最近 **2 公里**的路线。传送的距离不计入，手动标记单独保留。未勾选时，地图只显示最近 10 秒的足迹。
 
+开启物品提示后，小地图会自动隐藏与当前楼层高差超过 **100 米**的散落物品、宝箱和暗格。按 **M** 打开大地图，仍可按原来的图层和筛选查看这些物品。
+
 NPC 图标代表可能出现的位置，是否在场取决于剧情。
 
 ![默认大地图，隐藏 NPC 和物品](大地图预览.png)
@@ -50,7 +52,7 @@ NPC 图标代表可能出现的位置，是否在场取决于剧情。
 
 ## 技术架构
 
-以下说明对应 [1.3.3 正式版](https://github.com/Whenix/QueensDomain-Map/releases/tag/v1.3.3)。
+以下说明对应 [1.3.4 正式版](https://github.com/Whenix/QueensDomain-Map/releases/tag/v1.3.4)。
 
 ```mermaid
 flowchart LR

@@ -1,3 +1,6 @@
+-- Copyright (c) 2026 whenix
+-- Script ID be46708a92ba5a3fbf3726655302cc32
+
 local loaded, UEHelpers = pcall(require, "UEHelpers")
 if not loaded then
     print("[QueensMap] Cannot load UEHelpers. Check UE4SS Mods/shared/UEHelpers.\n")
@@ -25,15 +28,6 @@ if not ok or not started then
 end
 
 local connected, menuError = false, false
-
-local function menuOpen(pc, pawn)
-    local statics = UEHelpers.GetGameplayStatics()
-    if statics:IsGamePaused(pc) then return true end
-    -- Item pickups slow the world while the player inspects the item.
-    if statics:GetGlobalTimeDilation(pc) < 0.02 and pawn.DoingQuickInteraction ~= true then return true end
-    local current = pawn.CurrentGameMenu
-    return current and current:IsValid() and current.IsOpen == true
-end
 
 -- The viewer publishes only the GUIDs of map loot after the two confirmations.
 -- Return a bounded, complete set of flags so loading an older save can restore markers.
@@ -149,6 +143,15 @@ local function lootStatus(save)
     return session .. table.concat(flags)
 end
 
+local function menuOpen(pc, pawn)
+    local statics = UEHelpers.GetGameplayStatics()
+    if statics:IsGamePaused(pc) then return true end
+    -- Item pickups slow the world while the player inspects the item.
+    if statics:GetGlobalTimeDilation(pc) < 0.02 and pawn.DoingQuickInteraction ~= true then return true end
+    local current = pawn.CurrentGameMenu
+    return current and current:IsValid() and current.IsOpen == true
+end
+
 local function sample()
     if os.time() < retry then return end
     local pc = UEHelpers:GetPlayerController()
@@ -219,4 +222,4 @@ else
         return false
     end)
 end
-print("[QueensMap] 1.3.3 ready. M opens the world map.\n")
+print("[QueensMap] 1.3.4 ready. M opens the world map.\n")

@@ -20,11 +20,11 @@ sealed class MapViewState {
 }
 
 sealed class MapArt : IDisposable {
-    public static readonly Color Sea=Color.FromArgb(18,28,29), Ink=Color.FromArgb(10,17,18),
-        White=Color.FromArgb(240,235,215), Muted=Color.FromArgb(168,183,171),
-        Gold=Color.FromArgb(239,199,126), Green=Color.FromArgb(110,226,187),
-        CrystalBlue=Color.FromArgb(187,230,244), Jade=Color.FromArgb(93,222,170),
-        Purple=Color.FromArgb(206,177,242), Coral=Color.FromArgb(255,144,113);
+    public static readonly Color CrystalBlue=Color.FromArgb(187,230,244), Purple=Color.FromArgb(206,177,242),
+        Gold=Color.FromArgb(239,199,126), White=Color.FromArgb(240,235,215),
+        Coral=Color.FromArgb(255,144,113), Sea=Color.FromArgb(18,28,29),
+        Green=Color.FromArgb(110,226,187), Jade=Color.FromArgb(93,222,170),
+        Muted=Color.FromArgb(168,183,171), Ink=Color.FromArgb(10,17,18);
     static readonly Font Caption=new Font("Microsoft YaHei UI",13,FontStyle.Regular,GraphicsUnit.Pixel);
     static readonly Font Bold=new Font("Microsoft YaHei UI",14,FontStyle.Bold,GraphicsUnit.Pixel);
     public static readonly Font Tiny=new Font("Microsoft YaHei UI",11,FontStyle.Bold,GraphicsUnit.Pixel);
@@ -568,6 +568,7 @@ sealed class MapArt : IDisposable {
         }
     }
     void Marks(Graphics g) {
+        const float MiniLootHeightLimit=100;
         Hits.Clear();labels.Clear();areas.Clear();
         var player=Screen(Player.Point);
         labels.Add(new RectangleF(player.X-17,player.Y-17,34,34));
@@ -595,6 +596,7 @@ sealed class MapArt : IDisposable {
             var p=Screen(m.Point);
             if(!Inside(p,5) || !VisibleAt(m.Point))return;
             float distance=Math.Abs(m.Point.Z-focus);
+            if(Mini && distance>MiniLootHeightLimit && m.IsLoot)return;
             if(!WorldView && distance>Floors.Headroom && m.Kind!=Kind.Pin) {
                 var surface=Route.SurfaceAt(new V(m.Point.X,m.Point.Y,focus),LimitToFloor,Lower,Upper);
                 if(surface!=null && Math.Abs(surface.Center.Z-focus)+4<distance)return;
