@@ -79,10 +79,6 @@ sealed class TerrainInk : IDisposable {
     struct Vertex {
         public int x,y;
         public ushort r,g,b,a;
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void Place(PointF p,float scale,int top) {
-            x=(int)Math.Round(p.X*scale);y=(int)Math.Round(p.Y*scale)-top;
-        }
         public long Cross(Vertex a,Vertex b)=>(long)(a.x-x)*(b.y-y)-(long)(a.y-y)*(b.x-x);
         public void Tint(int rgb) {
             // GDI reads the high byte of each 16-bit channel.
@@ -94,19 +90,37 @@ sealed class TerrainInk : IDisposable {
     Vertex[] vertices=new Vertex[8192];
     int[] indices=new int[24576];
     int n,m;
+    Vector3 origin;
+    float halfWidth,halfHeight,zoom,scale,focus;
+    int top,shadeLimit;
+    bool only;
+    // Each strip owns its ink. The camera and depth settings stay fixed until Paint.
+    public void Begin(MapArt art,float scale,int top,int shadeLimit) {
+        origin=art.Center;zoom=art.Scale;
+        halfWidth=art.Size.Width*.5f;halfHeight=art.Size.Height*.5f;
+        focus=art.FocusZ;only=art.LimitToFloor;
+        this.scale=scale;this.top=top;this.shadeLimit=shadeLimit;
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    void Place(Vector3 p) {
+        // Preserve MapArt.Screen's operation order, including rounding before the strip offset.
+        ref var v=ref vertices[n++];
+        v.x=(int)Math.Round((halfWidth+(p.X-origin.X)*zoom)*scale);
+        v.y=(int)Math.Round((halfHeight+(p.Y-origin.Y)*zoom)*scale)-top;
+    }
     // Start with one triangle per face and leave room for fans. Grow while the buffers
     // are empty to avoid copying a partially drawn strip. Add still checks the actual size.
     public void Reserve(int faces) {
         if(vertices.Length<faces*3)vertices=new Vertex[faces*6];
         if(indices.Length<faces*3)indices=new int[faces*9];
     }
-    public void Add(MapArt art,Face face,Surface material,int depth,float scale,float focus,int shadeLimit,int top=0) {
+    public void Add(Face face,Surface material,int depth) {
         int start=n,firstIndex=m;
         int length=face.Corners.Length;
         if(n+length+1>vertices.Length)Array.Resize(ref vertices,vertices.Length*2);
         if(m+length*3>indices.Length)Array.Resize(ref indices,indices.Length*2);
-        vertices[n++].Place(art.Screen(face.Center),scale,top);
-        foreach(var p in face.Corners)vertices[n++].Place(art.Screen(p),scale,top);
+        Place(face.Center);
+        foreach(var p in face.Corners)Place(p);
         var center=vertices[start];
         bool left=false,right=false;
         for(int i=start+1;i<n;i++) {
@@ -122,7 +136,7 @@ sealed class TerrainInk : IDisposable {
         vertices[start].Tint(color);
         bool uniform=material!=Surface.DeepWater;
         for(int i=0;i<length;i++) {
-            int d=Math.Min(Depth(face.Corners[i].Z-focus,art.LimitToFloor),shadeLimit);
+            int d=Math.Min(Depth(face.Corners[i].Z-focus,only),shadeLimit);
             int c=face.CornerColors==null || material==Surface.Water?fill[(int)material,d]:Shade(face.CornerColors[i],light[d]);
             vertices[start+i+1].Tint(c);
             if(c!=color)uniform=false;

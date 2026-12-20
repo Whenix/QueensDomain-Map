@@ -310,11 +310,9 @@ sealed class MapArt : IDisposable {
             foreach(var layer in layers)count+=layer.Count;
             terrain.Reserve(count);
         }
-        using(var transform=g.Transform) {
-            float scale=transform.Elements[0];
-            for(int k=layers.Length-1;k>=0;k--)
-                foreach(var (f,paint) in layers[k])terrain.Add(this,f,paint,Shade(f,k),scale,focus,shadeLimit,top);
-        }
+        using(var transform=g.Transform)terrain.Begin(this,transform.Elements[0],top,shadeLimit);
+        for(int k=layers.Length-1;k>=0;k--)
+            foreach(var (f,paint) in layers[k])terrain.Add(f,paint,Shade(f,k));
         bool filled=terrain.Paint(g);
         if(!detail && filled)return;
         if(top!=0)g.TranslateTransform(0,-top);
