@@ -577,11 +577,14 @@ sealed class MapArt : IDisposable {
         }
     }
     public void Draw3DOverlays(Graphics g,Terrain3D scene,Size size,V player) {
+        var flatSize=Size;
         Size=size;
-        if(Trail.Available && Trail.Keep)Lines(g,Trail.Samples,false,scene:scene);
-        else RecentTrail(g,Environment.TickCount,scene);
-        Marks(g,scene,player);
-        scene.DrawRoute(g,Route,player,Mini);
+        try {
+            if(Trail.Available && Trail.Keep)Lines(g,Trail.Samples,false,scene:scene);
+            else RecentTrail(g,Environment.TickCount,scene);
+            Marks(g,scene,player);
+            scene.DrawRoute(g,Route,player,Mini);
+        } finally {if(!Mini)Size=flatSize;}
     }
     void Marks(Graphics g,Terrain3D scene=null,V feet=default) {
         const float MiniLootHeightLimit=100;

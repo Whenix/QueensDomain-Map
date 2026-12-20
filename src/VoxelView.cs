@@ -71,9 +71,13 @@ sealed class VoxelView:Control {
     }
     protected override void OnMouseMove(MouseEventArgs e) {
         if(Scene.Range.Dragging) {
-            Scene.Range.Move(e.Y-Header);Cursor=Cursors.SizeNS;Invalidate();return;
+            var range=Scene.Range;
+            var before=(range.Low,range.High,range.Automatic);
+            range.Move(e.Y-Header);Cursor=Cursors.SizeNS;
+            if(before!=(range.Low,range.High,range.Automatic))Invalidate();
+            return;
         }
-        if(drag==MouseButtons.None || scale<=0)return;
+        if(drag==MouseButtons.None || scale<=0 || previous==e.Location)return;
         float x=e.X-previous.X,y=e.Y-previous.Y;
         previous=e.Location;
         if(drag==MouseButtons.Right) {
@@ -107,7 +111,11 @@ sealed class VoxelView:Control {
         } else if((ModifierKeys&Keys.Shift)!=0) {
             only=false;UpdateLayers();
             Scene.Range.NudgeTop(art.Stack.Height,e.Delta/120);
-        } else zoom=Math.Max(Scene.Hardware?.35f:.5f,Math.Min(5,zoom*(float)Math.Pow(1.2,e.Delta/120.0)));
+        } else {
+            float next=Math.Max(Scene.Hardware?.35f:.5f,Math.Min(5,zoom*(float)Math.Pow(1.2,e.Delta/120.0)));
+            if(next==zoom)return;
+            zoom=next;
+        }
         Invalidate();
     }
     PointF Screen(V point) {

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using P=System.IntPtr;
@@ -44,11 +43,26 @@ sealed class GpuTerrain:IDisposable {
     static void Check(int hr) {if(hr<0)throw new COMException("Direct3D 11",hr);}
     static void Free(ref P p) {if(p!=P.Zero){Marshal.Release(p);p=P.Zero;}}
     P device,context,vs,ps,mesh,palette,constants;
-    readonly P[] texture=new P[3],target=new P[3],read=new P[2];
+    sealed class Frame {
+        public readonly P[] Texture=new P[3],Target=new P[3],Read=new P[2];
+        public int Width,Height;
+        public void Release() {
+            for(int i=0;i<Target.Length;i++){Free(ref Target[i]);Free(ref Texture[i]);}
+            for(int i=0;i<Read.Length;i++)Free(ref Read[i]);
+            Width=Height=0;
+        }
+    }
+    Frame frame=new Frame(),spare=new Frame();
     readonly float[] clear=new float[4];
-    int width,height;
-    Triangle[] upload;
-    List<Triangle> resident;
+    readonly float[] view=new float[16];
+    Update update;
+    Clear clearColor;
+    ClearDepth clearDepth;
+    Dispatch draw;
+    Copy copy;
+    Map map;
+    Unmap unmap;
+    CollisionIndex.Geometry resident;
     public void InvalidateMesh()=>resident=null;
     public static GpuTerrain Create() {
         var gpu=new GpuTerrain();
@@ -68,6 +82,9 @@ sealed class GpuTerrain:IDisposable {
         constants=Buffer(new float[16],16,0);
         Call<BindBuffers>(context,7)(context,0,1,new[]{constants});
         Call<BindBuffers>(context,16)(context,0,1,new[]{constants});
+        update=Call<Update>(context,48);clearColor=Call<Clear>(context,50);
+        clearDepth=Call<ClearDepth>(context,53);draw=Call<Dispatch>(context,13);
+        copy=Call<Copy>(context,47);map=Call<Map>(context,14);unmap=Call<Unmap>(context,15);
     }
     P Compile(string entry,string profile,int slot) {
         int hr=D3DCompile(Source,(P)Source.Length,P.Zero,P.Zero,P.Zero,entry,profile,0,0,out P code,out P error);
@@ -93,13 +110,9 @@ sealed class GpuTerrain:IDisposable {
             return view;
         } finally {if(structured)Free(ref resource);handle.Free();}
     }
-    void ReleaseTargets() {
-        for(int i=0;i<target.Length;i++){Free(ref target[i]);Free(ref texture[i]);}
-        for(int i=0;i<read.Length;i++)Free(ref read[i]);
-    }
-    void Resize(int w,int h) {
-        Call<Targets>(context,33)(context,0,null,P.Zero);
-        ReleaseTargets();
+    void Allocate(int w,int h) {
+        frame.Release();
+        var texture=frame.Texture;var target=frame.Target;var read=frame.Read;
         // R32_UINT packed color, R32_FLOAT world height and a hardware D32_FLOAT depth test.
         int[] formats={42,41,40};
         var create=Call<CreateTexture>(device,5);
@@ -111,31 +124,38 @@ sealed class GpuTerrain:IDisposable {
             desc[7]=3;desc[8]=0;desc[9]=0x20000;
             Check(create(device,desc,P.Zero,out read[i]));
         }
-        Call<Targets>(context,33)(context,2,target,target[2]);
-        Call<Viewports>(context,44)(context,1,new float[]{0,0,w,h,0,1});
-        width=w;height=h;
+        frame.Width=w;frame.Height=h;
     }
-    public void Draw(List<Triangle> faces,int w,int h,Vector3 center,Vector3 right,Vector3 down,
-        float scale,int radius,float low,float high,float bias,int[] pixels,float[] depth) {
-        if(w!=width || h!=height)Resize(w,h);
+    void Resize(int w,int h,bool mini) {
+        // Drag frames and resting frames alternate. Keep at most one large set.
+        Call<Targets>(context,33)(context,0,null,P.Zero);
+        (frame,spare)=(spare,frame);
+        if(mini || (w*h>530000 && spare.Width*spare.Height>530000))spare.Release();
+        if(w!=frame.Width || h!=frame.Height)Allocate(w,h);
+        Call<Targets>(context,33)(context,2,frame.Target,frame.Target[2]);
+        Call<Viewports>(context,44)(context,1,new float[]{0,0,w,h,0,1});
+    }
+    public void Draw(CollisionIndex.Geometry faces,int w,int h,Vector3 center,Vector3 right,Vector3 down,
+        float scale,int radius,float low,float high,float bias,int[] pixels,float[] depth,bool mini) {
+        if(w!=frame.Width || h!=frame.Height)Resize(w,h,mini);
+        if(mini && spare.Width!=0)spare.Release();
         if(faces!=resident) {
-            if(upload==null || upload.Length<faces.Count || upload.Length>Math.Max(65536,faces.Count*4))
-                upload=new Triangle[((faces.Count+8191)/8192)*8192];
-            faces.CopyTo(upload);
             Free(ref mesh);
-            mesh=Buffer(upload,faces.Count,52);
+            mesh=Buffer(faces.Data,faces.Count,52);
             Call<BindBuffers>(context,25)(context,0,2,new[]{mesh,palette});
             resident=faces;
         }
-        float[] view={center.X,center.Y,center.Z,radius*radius,right.X,right.Y,right.Z,scale,
-            down.X,down.Y,down.Z,bias,low,high,1f/w,1f/h};
-        Call<Update>(context,48)(context,constants,0,P.Zero,view,0,0);
-        for(int i=0;i<2;i++)Call<Clear>(context,50)(context,target[i],clear);
-        Call<ClearDepth>(context,53)(context,target[2],1,1,0);
-        Call<Dispatch>(context,13)(context,faces.Count*3,0);
-        for(int i=0;i<2;i++)Call<Copy>(context,47)(context,read[i],texture[i]);
+        view[0]=center.X;view[1]=center.Y;view[2]=center.Z;view[3]=radius*radius;
+        view[4]=right.X;view[5]=right.Y;view[6]=right.Z;view[7]=scale;
+        view[8]=down.X;view[9]=down.Y;view[10]=down.Z;view[11]=bias;
+        view[12]=low;view[13]=high;view[14]=1f/w;view[15]=1f/h;
+        update(context,constants,0,P.Zero,view,0,0);
+        for(int i=0;i<2;i++)clearColor(context,frame.Target[i],clear);
+        clearDepth(context,frame.Target[2],1,1,0);
+        draw(context,faces.Count*3,0);
+        for(int i=0;i<2;i++)copy(context,frame.Read[i],frame.Texture[i]);
         for(int i=0;i<2;i++) {
-            Check(Call<Map>(context,14)(context,read[i],0,1,0,out var mapped));
+            Check(map(context,frame.Read[i],0,1,0,out var mapped));
             try {
                 if(mapped.Ptr==P.Zero || mapped.Pitch<w*4)throw new InvalidOperationException("D3D11 row pitch");
                 int rows=mapped.Pitch==w*4?h:1;
@@ -144,15 +164,15 @@ sealed class GpuTerrain:IDisposable {
                     if(i==0)Marshal.Copy(row,pixels,y*w,w*rows);
                     else Marshal.Copy(row,depth,y*w,w*rows);
                 }
-            } finally {Call<Unmap>(context,15)(context,read[i],0);}
+            } finally {unmap(context,frame.Read[i],0);}
         }
     }
     public void Dispose() {
         if(context!=P.Zero)Call<Reset>(context,110)(context);
-        ReleaseTargets();
+        frame.Release();spare.Release();
         Free(ref mesh);Free(ref palette);Free(ref constants);Free(ref vs);Free(ref ps);
         Free(ref context);Free(ref device);
-        resident=null;upload=null;
+        resident=null;
     }
     const string Source=@"
 struct Face {float3 a,b,c,n; uint material;};

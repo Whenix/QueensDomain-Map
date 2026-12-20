@@ -8,6 +8,7 @@ using V=Vector3;
 class Route {
     public readonly World World;
     public List<V> Path=new List<V>();
+    readonly List<int> pathFaces=new List<int>();
     public V? Goal {get;private set;}
     public string Status="";
     int previous=-1,end;
@@ -101,12 +102,16 @@ class Route {
         return top==null?closest:new V(closest.X,closest.Y,top.Center.Z);
     }
     public void Set(V? goal) {
-        Goal=goal;Path.Clear();previous=-1;lastFrom=null;Status="";
+        Goal=goal;Path.Clear();pathFaces.Clear();previous=-1;lastFrom=null;Status="";
         patch=null;
         pending=goal.HasValue?Terrain?.Navigation.Value:null;
         end=goal.HasValue?Nearest(goal.Value):-1;
     }
-    void MoveStart(V from) {
+    void MoveStart(V from,bool changed=false) {
+        if(changed) {
+            remaining=0;
+            for(int k=2;k<Path.Count;k++)remaining+=V.Distance(Path[k-1],Path[k]);
+        }
         Path[0]=from;
         Status=$"路线约 {V.Distance(from,Path[1])+remaining:F0} 米";
     }
@@ -124,7 +129,15 @@ class Route {
         if(patch!=null)start=patch.Nearest(from-.9f*V.UnitZ,start);
         if(start==previous && Path.Count>0){MoveStart(from);return;}
         if(start==previous && Status!="")return;
-        previous=start;Path.Clear();
+        previous=start;
+        // The suffix of a shortest path is still shortest on the same terrain.
+        int advance=pathFaces.IndexOf(start);
+        if(advance>0) {
+            pathFaces.RemoveRange(0,advance);
+            Path.RemoveRange(0,advance);
+            MoveStart(from,true);return;
+        }
+        Path.Clear();pathFaces.Clear();
         Status="未找到连通路线";
         if(start<0 || end<0 || (patch!=null && patch.Separated(start,end)))return;
         var graph=patch?.Faces??World.Ground;
@@ -136,11 +149,11 @@ class Route {
             var entry=frontier.Min;frontier.Remove(entry);int i=entry.node;
             if(entry.cost>visits[i].cost)continue;
             if(i==end) {
-                Path.Add(to);
-                while(i!=start) {var edge=visits[i];Path.Add(edge.mid);i=edge.parent;}
+                Path.Add(to);pathFaces.Add(i);
+                while(i!=start) {var edge=visits[i];Path.Add(edge.mid);i=edge.parent;pathFaces.Add(i);}
+                pathFaces.Reverse();
                 Path.Add(from);Path.Reverse();
-                remaining=0;for(int k=2;k<Path.Count;k++)remaining+=V.Distance(Path[k-1],Path[k]);
-                MoveStart(from);
+                MoveStart(from,true);
                 return;
             }
             var f=graph[i];

@@ -156,13 +156,17 @@ sealed class World {
             if(metal.TryGetValue((i,j),out var list))foreach(var face in list)yield return face;
     }
 
+    internal static (int left,int right,int top,int bottom) Cells(float x,float y,float halfWidth,float halfHeight)=>
+        ((int)Math.Floor((x-halfWidth)/10),(int)Math.Floor((x+halfWidth)/10),
+         (int)Math.Floor((y-halfHeight)/10),(int)Math.Floor((y+halfHeight)/10));
     public IEnumerable<int> Near(float x,float y,float halfWidth,float halfHeight) {
         if(FullScan(halfWidth,halfHeight)) {
             for(int i=0;i<Ground.Count;i++)yield return i;
             yield break;
         }
-        for(int i=(int)Math.Floor((x-halfWidth)/10); i<=Math.Floor((x+halfWidth)/10);i++)
-        for(int j=(int)Math.Floor((y-halfHeight)/10); j<=Math.Floor((y+halfHeight)/10);j++)
+        var cells=Cells(x,y,halfWidth,halfHeight);
+        for(int i=cells.left;i<=cells.right;i++)
+        for(int j=cells.top;j<=cells.bottom;j++)
             if(blocks.TryGetValue((i,j),out var list)) foreach(int k in list) yield return k;
     }
 }

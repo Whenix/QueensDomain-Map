@@ -552,6 +552,7 @@ sealed class Explorer:Form {
         } else {
             if(overlay.Scene!=volume.Scene)volume.Scene.Dispose();
             volume.Dispose();volume=null;
+            large.Hits.Clear();
             bar.Show();map.Show();
         }
         hover=null;

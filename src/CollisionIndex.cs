@@ -32,12 +32,19 @@ sealed class CollisionIndex {
             Vertices=nv,Triangles=nt,Width=width,Materials=materials});
     }
 
+    // D3D can take the populated prefix directly. The worker only reuses an inactive buffer.
+    public sealed class Geometry {
+        public Triangle[] Data=Array.Empty<Triangle>();
+        public int Count;
+    }
     // One reader per 3D view. Only its background worker accesses the scratch buffers.
     public sealed class Reader {
         byte[] data;
         V[] points;
+        // Only one worker owns these arrays. The UI resets this after joining it.
+        public volatile bool Cancelled;
         public const int Padding=12;
-        public (List<Triangle> faces,int radius) Read(CollisionIndex index,V center,int radius,float low,float high,int limit,Dekanima eventArea,List<Triangle> reuse) {
+        public (Geometry faces,int radius) Read(CollisionIndex index,V center,int radius,float low,float high,int limit,Dekanima eventArea,Geometry reuse) {
             float r=radius+Padding;
             float minZ=low-Padding,maxZ=high+Padding;
             bool Outside(V lo,V hi) {
@@ -46,11 +53,12 @@ sealed class CollisionIndex {
                 float y=center.Y<lo.Y?lo.Y-center.Y:center.Y>hi.Y?center.Y-hi.Y:0;
                 return x*x+y*y>r*r;
             }
-            var faces=reuse??new List<Triangle>(8192);
-            faces.Clear();
+            var faces=reuse??new Geometry();
+            faces.Count=0;
+            bool inside=false;
             bool Distant(V a,V b,V c)=>Outside(V.Min(a,V.Min(b,c)),V.Max(a,V.Max(b,c)));
             void Add(V a,V b,V c,Surface type) {
-                if(Distant(a,b,c))return;
+                if(!inside && Distant(a,b,c))return;
                 var n=V.Cross(b-a,c-a);
                 if(n.LengthSquared()<1e-9f)return;
                 // Dense levels may exceed the mesh budget. Trim the far ring
@@ -59,19 +67,31 @@ sealed class CollisionIndex {
                     if(radius<=Overlay.Radius)throw new InvalidDataException();
                     radius=Math.Max(Overlay.Radius,(radius-1)/16*16);
                     r=radius+Padding;
-                    faces.RemoveAll(t=>Distant(t.A,t.B,t.C));
+                    inside=false;
+                    int kept=0;
+                    for(int i=0;i<faces.Count;i++) {
+                        ref var t=ref faces.Data[i];
+                        if(!Distant(t.A,t.B,t.C))faces.Data[kept++]=t;
+                    }
+                    faces.Count=kept;
                     if(Distant(a,b,c))return;
                 }
-                faces.Add(new Triangle{A=a,B=b,C=c,Normal=V.Normalize(n),Material=type});
+                if(faces.Count==faces.Data.Length)
+                    Array.Resize(ref faces.Data,Math.Min(limit,Math.Max(8192,faces.Count*2)));
+                faces.Data[faces.Count++]=new Triangle{A=a,B=b,C=c,Normal=V.Normalize(n),Material=type};
             }
             if(eventArea!=null && eventArea.Intersects(center,r,r))
                 foreach(var t in eventArea.Collision)Add(t.a,t.b,t.c,Surface.Stone);
             if(index.path==null)return (faces,radius);
             using(var file=new FileStream(index.path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)) {
                 foreach(var m in index.meshes) {
+                    if(Cancelled)break;
                     // Select nearby buildings as a whole. Keep their upper
                     // walls and columns even when they extend above this floor.
                     if(Outside(m.Low,m.High) || m.Low.Z>maxZ)continue;
+                    float dx=Math.Max(center.X-m.Low.X,m.High.X-center.X);
+                    float dy=Math.Max(center.Y-m.Low.Y,m.High.Y-center.Y);
+                    inside=m.Low.Z>=minZ && dx*dx+dy*dy<=r*r;
                     int vertices=m.Vertices,step=m.Width;
                     int end=12*vertices+3*step*m.Triangles,length=end+2*m.Triangles;
                     if(m.Offset<0 || m.Offset>file.Length-length)throw new InvalidDataException();
@@ -94,6 +114,7 @@ sealed class CollisionIndex {
                     }
                     int At(int p)=>step==2?BitConverter.ToUInt16(data,p):GamePak.I(data,p);
                     for(int i=0,p=12*vertices;i<m.Triangles;i++,p+=3*step) {
+                        if((i&4095)==0 && Cancelled)break;
                         int k=BitConverter.ToUInt16(data,end+2*i);
                         if(m.Materials!=null && (k>=m.Materials.Length || m.Materials[k]==Surface.Water))continue;
                         int a=At(p),b=At(p+step),c=At(p+2*step);
