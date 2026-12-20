@@ -8,11 +8,11 @@ using V=Vector3;
 // Water is an occluder, never a walkable face or a routing edge.
 sealed class WaterMap {
     public const float Shallow=.65f;
-    // The upper flat surface of the forest mesh covers a connected path 0.795 m below it.
-    const float LakeDepth=.8f;
-    float forestLake=float.MinValue;
-    float WadingDepth(Patch f)=>f.forest && f.min.Z==forestLake?LakeDepth:Shallow;
-    float AutoTop(float floor)=>floor>=forestLake-LakeDepth?Math.Max(floor+Shallow,forestLake):floor+Shallow;
+    // The lake bed slopes from 0.795 m to 1.095 m below the flat surface at the outlet.
+    const float LakeDepth=1.1f;
+    float forestLake=float.MinValue,forestTop=float.MinValue;
+    float ShallowBottom(Patch f,float z)=>f.forest?forestLake-LakeDepth:z-Shallow;
+    float AutoTop(float floor)=>floor>=forestLake-LakeDepth?Math.Max(floor+Shallow,forestTop):floor+Shallow;
     const int Cell=32;
     sealed class Patch {
         public V min,max;
@@ -27,6 +27,11 @@ sealed class WaterMap {
         faces.Sort((a,b)=>a.min.Z.CompareTo(b.min.Z));
         for(int index=0;index<faces.Count;index++) {
             var f=faces[index];
+            // The outlet current sits about 11 cm above the lake. Both meshes also contain lower pools.
+            if(f.forest) {
+                f.forest=f.min.Z>=forestLake && f.max.Z<=forestLake+.15f;
+                if(f.forest)forestTop=Math.Max(forestTop,f.max.Z);
+            }
             int i=bands.Count-1;
             if(i<0 || f.min.Z>bands[i].high)bands.Add((f.min.Z,f.max.Z,index,index+1));
             else bands[i]=(bands[i].low,Math.Max(bands[i].high,f.max.Z),bands[i].start,index+1);
@@ -47,7 +52,7 @@ sealed class WaterMap {
             if(!grid.TryGetValue((i,j),out var group))continue;
             foreach(var f in group) {
                 var q=f.face.Center;
-                if(q.Z-WadingDepth(f)>=bottom || (q.X-p.X)*(q.X-p.X)+(q.Y-p.Y)*(q.Y-p.Y)>r*r)continue;
+                if(ShallowBottom(f,q.Z)>=bottom || (q.X-p.X)*(q.X-p.X)+(q.Y-p.Y)*(q.Y-p.Y)>r*r)continue;
                 var water=ColumnAt(q,float.MinValue,top);
                 if(water.level==float.MinValue || water.bottom>=bottom)continue;
                 if(route.SurfaceAt(q,false,water.level+Shallow,p.Z+Floors.Headroom)==null)
@@ -71,7 +76,7 @@ sealed class WaterMap {
     public void Add(V a,V b,V c,bool ocean=false,bool forest=false) {
         V min=V.Min(a,V.Min(b,c)),max=V.Max(a,V.Max(b,c));
         if(ocean){seaMin=V.Min(seaMin,min);seaMax=V.Max(seaMax,max);}
-        if(forest)forestLake=Math.Max(forestLake,max.Z);
+        if(forest && min.Z==max.Z)forestLake=Math.Max(forestLake,max.Z);
         var f=new Patch{min=min,max=max,forest=forest,face=new Face{Center=(a+b+c)/3,Corners=new[]{a,b,c},Material=Surface.DeepWater}};
         faces.Add(f);
         // Ocean triangles can be much larger than a whole minimap.
@@ -88,7 +93,7 @@ sealed class WaterMap {
             if(f.max.Z<low || f.min.Z>high || f.max.Z<=best || p.X<f.min.X || p.X>f.max.X || p.Y<f.min.Y || p.Y>f.max.Y)continue;
             var tri=f.face.Corners;
             float z=Height(p,tri[0],tri[1],tri[2]);
-            if(z>=low && z<=high && z>best){best=z;bottom=z-WadingDepth(f);}
+            if(z>=low && z<=high && z>best){best=z;bottom=ShallowBottom(f,z);}
         }
         return (best,bottom);
     }

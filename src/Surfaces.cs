@@ -74,7 +74,7 @@ sealed partial class WorldLoader {
             bool streamed=eventMeshes.Contains(id);
             if(length<28 || (!placed && !streamed && length<22000))continue;
             ocean=id=="RuinsLevel_00_Part_00_water";
-            forest=id=="SZ_Part_S1_00_Water_01_SM";
+            forest=id=="SZ_Part_S1_00_Water_01_SM" || id=="SZ_Part_S1_00_Water_02river_SM";
             string header=Path.ChangeExtension(file,"uasset");
             if(!pak.Has(header) || file.Contains("/Intro/") || file.Contains("PPC") || file.Contains("_Sky_"))continue;
             try {
