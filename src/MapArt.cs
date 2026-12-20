@@ -579,6 +579,7 @@ sealed class MapArt : IDisposable {
         Landmark nearby=null;
         float nearest=12*12;
         bool detail=Scale>TerrainInk.DetailZoom;
+        bool itemDetails=!Mini && Scale>=6;
         float focus=FocusZ;
         var selected=Mini && View.MiniNoSpoilers?ItemGroup.None:Items;
         foreach(var group in World.MarksByKind) {
@@ -622,9 +623,9 @@ sealed class MapArt : IDisposable {
             float dz=m.Point.Z-FloorZ;
             bool landmark=m.Kind==Kind.Crystal || m.Kind==Kind.Gate || m.Kind==Kind.Pin || m is Passage;
             bool container=m.Kind==Kind.Chest || m.Kind==Kind.Secret;
-            bool showName=m.Kind==Kind.Npc?Scale>=3:m.Kind==Kind.Item && Scale>7;
+            bool showName=m.Kind==Kind.Npc?Scale>=3 && dz>=-45:m.Kind==Kind.Item && itemDetails;
             var arrow=dz>2.5f?"↑":dz< -2.5f?"↓":"";
-            if(!Mini && (landmark || container || (showName && dz>=-45))) {
+            if(!Mini && (landmark || container || showName)) {
                 string t=m.Kind==Kind.Secret && m.Contents!=null?"暗格":(detail ? m.Name : m.Area)??m.Name;
                 bool areaLabel=!detail && !string.IsNullOrEmpty(m.Area);
                 if(areaLabel && areas.Contains(t))continue;
@@ -642,7 +643,7 @@ sealed class MapArt : IDisposable {
                 var group=VisibleGroup(h.mark);
                 var color=ItemIcons.ColorOf(group);
                 float x=h.pixel.X,y=h.pixel.Y;
-                if(!Mini && Scale>=6) {
+                if(itemDetails) {
                     using(var bg=new SolidBrush(Ink))g.FillEllipse(bg,x-10,y-10,20,20);
                     ItemIcons.Draw(g,group,x,y,17,color);
                 } else {
