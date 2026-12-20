@@ -23,6 +23,7 @@ readonly struct SaveScan {
 sealed class Progress {
     const float MatchRadius=12;
     static readonly Regex FileName=new Regex(@"^World([0-9]+)(?:_Suspend_[0-9]+)?\.sav$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+    static readonly Regex BackupName=new Regex(@"^World[0-9]+(?:_Suspend_[0-9]+)?_backup(?:_[0-9]+)?\.sav$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
     public Pose Anchor;
     public string Slot,Filename;
     public DateTime Modified;
@@ -47,6 +48,7 @@ sealed class Progress {
             bool ambiguous=false;
             foreach(var file in files) {
                 var name=FileName.Match(file.Name);
+                if(!name.Success && BackupName.IsMatch(file.Name))continue;
                 if(!name.Success || !int.TryParse(name.Groups[1].Value,out int number))return new SaveScan(SaveIssue.Unsupported);
                 if(world.HasValue && number!=world.Value || file.LastWriteTimeUtc<since)continue;
                 if(current!=null) {
