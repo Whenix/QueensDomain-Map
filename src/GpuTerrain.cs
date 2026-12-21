@@ -54,7 +54,9 @@ sealed class GpuTerrain:IDisposable {
     }
     Frame frame=new Frame(),spare=new Frame();
     readonly float[] clear=new float[4];
-    readonly float[] view=new float[16];
+    readonly float[] view=new float[20];
+    FloorSection section;
+    P heights;
     Update update;
     Clear clearColor;
     ClearDepth clearDepth;
@@ -79,7 +81,7 @@ sealed class GpuTerrain:IDisposable {
         var colors=new int[10*128];
         for(int i=0;i<colors.Length;i++)colors[i]=TerrainInk.Fill((Surface)(i/128),i%128).ToArgb();
         palette=Buffer(colors,colors.Length,4);
-        constants=Buffer(new float[16],16,0);
+        constants=Buffer(view,view.Length,0);
         Call<BindBuffers>(context,7)(context,0,1,new[]{constants});
         Call<BindBuffers>(context,16)(context,0,1,new[]{constants});
         update=Call<Update>(context,48);clearColor=Call<Clear>(context,50);
@@ -136,7 +138,7 @@ sealed class GpuTerrain:IDisposable {
         Call<Viewports>(context,44)(context,1,new float[]{0,0,w,h,0,1});
     }
     public void Draw(CollisionIndex.Geometry faces,int w,int h,Vector3 center,Vector3 right,Vector3 down,
-        float scale,int radius,float low,float high,float bias,int[] pixels,float[] depth,bool mini) {
+        float scale,int radius,float low,float high,float bias,int[] pixels,float[] depth,bool mini,FloorSection cut) {
         if(w!=frame.Width || h!=frame.Height)Resize(w,h,mini);
         if(mini && spare.Width!=0)spare.Release();
         if(faces!=resident) {
@@ -145,10 +147,17 @@ sealed class GpuTerrain:IDisposable {
             Call<BindBuffers>(context,25)(context,0,2,new[]{mesh,palette});
             resident=faces;
         }
+        if(section!=cut) {
+            Free(ref heights);
+            if(cut!=null)heights=Buffer(cut.Heights,cut.Heights.Length,4);
+            Call<BindBuffers>(context,8)(context,2,1,new[]{heights});
+            section=cut;
+        }
         view[0]=center.X;view[1]=center.Y;view[2]=center.Z;view[3]=radius*radius;
         view[4]=right.X;view[5]=right.Y;view[6]=right.Z;view[7]=scale;
         view[8]=down.X;view[9]=down.Y;view[10]=down.Z;view[11]=bias;
         view[12]=low;view[13]=high;view[14]=1f/w;view[15]=1f/h;
+        view[16]=center.X-(cut?.Left??0);view[17]=center.Y-(cut?.Top??0);view[18]=cut?.Size??0;
         update(context,constants,0,P.Zero,view,0,0);
         for(int i=0;i<2;i++)clearColor(context,frame.Target[i],clear);
         clearDepth(context,frame.Target[2],1,1,0);
@@ -170,7 +179,7 @@ sealed class GpuTerrain:IDisposable {
     public void Dispose() {
         if(context!=P.Zero)Call<Reset>(context,110)(context);
         frame.Release();spare.Release();
-        Free(ref mesh);Free(ref palette);Free(ref constants);Free(ref vs);Free(ref ps);
+        Free(ref mesh);Free(ref heights);Free(ref palette);Free(ref constants);Free(ref vs);Free(ref ps);
         Free(ref context);Free(ref device);
         resident=null;
     }
@@ -178,7 +187,8 @@ sealed class GpuTerrain:IDisposable {
 struct Face {float3 a,b,c,n; uint material;};
 StructuredBuffer<Face> faces : register(t0);
 StructuredBuffer<uint> colors : register(t1);
-cbuffer Camera : register(b0) {float4 center,across,down,limits;};
+StructuredBuffer<float> heights : register(t2);
+cbuffer Camera : register(b0) {float4 center,across,down,limits,section;};
 struct Varying {float4 screen:SV_Position;float3 local:TEXCOORD0;nointerpolation uint color:TEXCOORD1;};
 uint Tint(uint rgb,uint shade) {
     uint3 c=uint3(rgb>>16,rgb>>8,rgb)&255;
@@ -204,6 +214,15 @@ struct Outputs {uint color:SV_Target0;float height:SV_Target1;};
 Outputs Pixel(Varying v) {
     float3 p=v.local;
     if(p.z<limits.x || p.z>limits.y || dot(p.xy,p.xy)>center.w)discard;
+    if(section.z>0) {
+        float2 sampleAt=p.xy+section.xy-.5;
+        uint2 cell=uint2(sampleAt);
+        uint size=(uint)section.z,i=cell.y*size+cell.x;
+        float2 f=frac(sampleAt);
+        float a=lerp(heights[i],heights[i+1],f.x);
+        float b=lerp(heights[i+size],heights[i+size+1],f.x);
+        if(p.z+center.z>lerp(a,b,f.y))discard;
+    }
     Outputs result;result.color=v.color;result.height=p.z+down.w;
     return result;
 }";

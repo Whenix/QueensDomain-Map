@@ -52,6 +52,11 @@ sealed class DepthRange {
         }
         Adjust(Part.Upper,Low,High,direction);
     }
+    public bool IncludeLanding(float height) {
+        if(!Automatic || Dragging || High>=height || High==Max)return false;
+        High=Math.Min(Max,(int)Math.Ceiling(height));
+        return true;
+    }
     public void Reset(){End();Automatic=true;wheelRemainder=0;Track(anchor);}
     public void ShowAll(){End();Automatic=false;wheelRemainder=0;Low=Min;High=Max;}
     public void Layout(Size size) {

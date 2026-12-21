@@ -44,11 +44,14 @@ sealed class CollisionIndex {
         // Only one worker owns these arrays. The UI resets this after joining it.
         public volatile bool Cancelled;
         public const int Padding=12;
-        public (Geometry faces,int radius) Read(CollisionIndex index,V center,int radius,float low,float high,int limit,Dekanima eventArea,Geometry reuse) {
+        public (Geometry faces,int radius) Read(CollisionIndex index,V center,int radius,float low,float high,int limit,Dekanima eventArea,Geometry reuse,bool automatic=false) {
             float r=radius+Padding;
             float minZ=low-Padding,maxZ=high+Padding;
+            // Keep the roof probe and its movement margin. Floors higher than
+            // that cannot contribute to the automatic section.
+            float ceiling=automatic?center.Z+Terrain3D.RoofReach+Padding:float.PositiveInfinity;
             bool Outside(V lo,V hi) {
-                if(hi.Z<minZ)return true;
+                if(hi.Z<minZ || lo.Z>ceiling)return true;
                 float x=center.X<lo.X?lo.X-center.X:center.X>hi.X?center.X-hi.X:0;
                 float y=center.Y<lo.Y?lo.Y-center.Y:center.Y>hi.Y?center.Y-hi.Y:0;
                 return x*x+y*y>r*r;
@@ -86,12 +89,10 @@ sealed class CollisionIndex {
             using(var file=new FileStream(index.path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)) {
                 foreach(var m in index.meshes) {
                     if(Cancelled)break;
-                    // Select nearby buildings as a whole. Keep their upper
-                    // walls and columns even when they extend above this floor.
                     if(Outside(m.Low,m.High) || m.Low.Z>maxZ)continue;
                     float dx=Math.Max(center.X-m.Low.X,m.High.X-center.X);
                     float dy=Math.Max(center.Y-m.Low.Y,m.High.Y-center.Y);
-                    inside=m.Low.Z>=minZ && dx*dx+dy*dy<=r*r;
+                    inside=m.Low.Z>=minZ && m.High.Z<=ceiling && dx*dx+dy*dy<=r*r;
                     int vertices=m.Vertices,step=m.Width;
                     int end=12*vertices+3*step*m.Triangles,length=end+2*m.Triangles;
                     if(m.Offset<0 || m.Offset>file.Length-length)throw new InvalidDataException();
