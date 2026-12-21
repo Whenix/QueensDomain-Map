@@ -11,6 +11,7 @@ using V=Vector3;
 
 sealed class VoxelView:Control {
     readonly MapArt art;
+    readonly Action<V> pin;
     public readonly Terrain3D Scene;
     readonly Button layers,passages;
     UiScale Ui=>art.Ui;
@@ -21,10 +22,12 @@ sealed class VoxelView:Control {
     V right,down,center;
     V? anchor;
     MouseButtons drag;
-    Point previous;
+    Point origin,previous;
+    bool moved;
     Size field;
-    public VoxelView(MapArt source,Terrain3D scene,Action flat,Action fold) {
-        art=source;Scene=scene;Dock=DockStyle.Fill;DoubleBuffered=true;ResizeRedraw=true;BackColor=Sea;
+    RectangleF scaleBar;
+    public VoxelView(MapArt source,Terrain3D scene,Action flat,Action fold,Action<V> pin) {
+        art=source;Scene=scene;this.pin=pin;Dock=DockStyle.Fill;DoubleBuffered=true;ResizeRedraw=true;BackColor=Sea;
         AccessibleName="3D 地图";
         Button Add(string title,Action action) {
             var button=Explorer.MapButton(title,0,9,88);
@@ -70,8 +73,9 @@ sealed class VoxelView:Control {
             }
             return;
         }
-        Focus();previous=e.Location;drag=e.Button;Capture=true;Cursor=Cursors.SizeAll;
+        Focus();origin=previous=e.Location;moved=false;drag=e.Button;Capture=true;Cursor=Cursors.SizeAll;
     }
+    bool IsDrag(Point p)=>Math.Abs(p.X-origin.X)+Math.Abs(p.Y-origin.Y)>=Ui.Px(4);
     protected override void OnMouseMove(MouseEventArgs e) {
         if(Scene.Range.Dragging) {
             var range=Scene.Range;
@@ -81,6 +85,8 @@ sealed class VoxelView:Control {
             return;
         }
         if(drag==MouseButtons.None || scale<=0 || previous==e.Location)return;
+        if(drag==MouseButtons.Left && !moved && !IsDrag(e.Location))return;
+        moved=true;
         float x=e.X-previous.X,y=e.Y-previous.Y;
         previous=e.Location;
         if(drag==MouseButtons.Right) {
@@ -98,7 +104,20 @@ sealed class VoxelView:Control {
         if(Scene.Range.Dragging && e.Button==MouseButtons.Left) {
             Scene.Range.Move(FieldPoint(e).Y);Scene.Range.End();Capture=false;Invalidate();return;
         }
-        if(e.Button==drag)Capture=false;
+        if(e.Button!=drag)return;
+        bool click=drag==MouseButtons.Left && !moved && !IsDrag(e.Location);
+        drag=MouseButtons.None;Capture=false;
+        if(!click || art.Player==null || e.Y<Header || !ClientRectangle.Contains(e.Location) ||
+           field.Width!=Width || field.Height!=Height-Header)return;
+        var point=FieldPoint(e);
+        if(Scene.Range.Bounds.Contains(point) || scaleBar.Contains(point) ||
+           (point.X-47)*(point.X-47)+(point.Y-47)*(point.Y-47)<=30*30)return;
+        var pixel=new Point(e.X,e.Y-Header);
+        var target=art.Hit(pixel,spatial:true)?.Point??Scene.Pick(art.Route,pixel);
+        if(!target.HasValue)return;
+        if(ModifierKeys.HasFlag(Keys.Control))pin(target.Value);
+        else {art.Route.Set(target);art.Route.Update(art.Player.Point);}
+        Invalidate();
     }
     protected override void OnMouseCaptureChanged(EventArgs e) {
         base.OnMouseCaptureChanged(e);
@@ -155,7 +174,7 @@ sealed class VoxelView:Control {
         var title=new Rectangle(Ui.Px(18),0,Math.Max(0,Width-Ui.Px(36)),Header);
         string area=art.World.AreaAt(player);
         string status=art.Route.Goal.HasValue?"     "+art.Route.Status:"";
-        string range=only?"本层 ±2.5 m":depth.Automatic?depth.High==depth.Max?"自动跟随":"通道内 · 已隐藏顶部":$"{depth.Low} ～ {depth.High} m";
+        string range=only?"本层 ±2.5 m":depth.Automatic?Scene.RoofCut?"通道内 · 已隐藏顶部":"自动跟随":$"{depth.Low} ～ {depth.High} m";
         if(Scene.ShowPassages && Width>=Ui.Px(840)) {
             title.Width-=Ui.Px(208);
             TextRenderer.DrawText(g,"浅蓝轮廓标出被挡住的路面",Font,new Rectangle(Width-Ui.Px(226),0,Ui.Px(208),Header),
@@ -222,7 +241,8 @@ sealed class VoxelView:Control {
             g.DrawLine(rim,47-15*northX,47-15*northY,47+10*northX,47+10*northY);
             MapArt.Text(g,"N",47+19*northX,47+19*northY,Gold,Tiny);
             float span=scale>22?2:scale>12?5:10;
-            g.FillRectangle(bg,16,y-25,span*scale+20,36);
+            scaleBar=new RectangleF(16,y-25,span*scale+20,36);
+            g.FillRectangle(bg,scaleBar);
             g.DrawLines(rim,new[]{new PointF(26,y-5),new PointF(26,y),new PointF(26+span*scale,y),new PointF(26+span*scale,y-5)});
             MapArt.Text(g,span+" m",26+span*scale*.5f,y-13,White,Tiny);
         }

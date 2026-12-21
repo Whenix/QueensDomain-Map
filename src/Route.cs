@@ -15,6 +15,8 @@ class Route {
     V? lastFrom;
     V? lastWaterPoint;
     float lastWaterLevel;
+    V? floorAnchor;
+    (int low,int high) floorRange;
     float remaining;
     public Dekanima Terrain {get;private set;}
     Dekanima.Patch patch;
@@ -24,7 +26,7 @@ class Route {
     public bool SetTerrain(bool active) {
         var terrain=active?World.Dekanima:null;
         if(Terrain==terrain)return false;
-        Terrain=terrain;lastWaterPoint=null;
+        Terrain=terrain;lastWaterPoint=floorAnchor=null;
         Set(Goal);
         return true;
     }
@@ -34,6 +36,22 @@ class Route {
         lastWaterLevel=World.Water.Below(point,this);
         lastWaterPoint=point;
         return lastWaterLevel;
+    }
+    // Share one neighbourhood search across the map and mini. Keep the open
+    // coast's horizon instead of imposing a local cut on high viewpoints.
+    public (int low,int high)? UndergroundRange(V feet) {
+        if(World.Water.Ceiling(feet.Z)==float.MaxValue)return null;
+        if(!floorAnchor.HasValue || V.DistanceSquared(floorAnchor.Value,feet)>=1 ||
+           Math.Abs(feet.Z-floorAnchor.Value.Z)>.5f) {
+            floorRange=Floors.LocalRange(this,feet);
+            floorAnchor=feet;
+        }
+        return floorRange;
+    }
+    public (float low,float high) AutoRange(V feet) {
+        var local=UndergroundRange(feet);
+        float low=WaterBelow(feet),high=World.Water.Ceiling(feet.Z);
+        return local.HasValue?(Math.Max(low,local.Value.low),Math.Min(high,local.Value.high)):(low,high);
     }
     static float Distance2(V p,V a,V b) {
         V v=b-a,d=p-a;

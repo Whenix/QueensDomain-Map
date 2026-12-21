@@ -657,7 +657,7 @@ sealed class Explorer:Form {
         SuspendLayout();
         if(show) {
             map.Hide();bar.Hide();
-            volume=new VoxelView(large,overlay.Scene??NewScene(),()=>SelectView(false),()=>Fold(true));
+            volume=new VoxelView(large,overlay.Scene??NewScene(),()=>SelectView(false),()=>Fold(true),map.Pin);
             overlay.Scene=null;
             Controls.Add(volume);volume.BringToFront();
         } else {
@@ -722,7 +722,7 @@ sealed class Explorer:Form {
     }
     void Message(){
         if(volume!=null) {
-            status.Text=session.Warning??"左键平移    右键旋转    滚轮缩放    Shift + 滚轮调整上限    Esc 收起";
+            status.Text=session.Warning??"左键寻路    Ctrl + 左键标记或取消    左键拖动平移    右键旋转    滚轮缩放    Shift + 滚轮调整上限    Esc 收起";
             return;
         }
         if(map.DrawFailed){status.Text="2D 绘制失败，请尝试缩放或切换视图。详情见 render-error.log。";return;}

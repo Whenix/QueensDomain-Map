@@ -43,10 +43,10 @@ sealed class MapArt : IDisposable {
     public Passage PassagePreview;
     public bool WorldView;
     public bool LimitToFloor=>ThisFloorOnly && !WorldView;
-    float miniLow=float.MinValue;
+    (float low,float high) miniRange=(float.MinValue,float.MaxValue);
     (float bottom,float top) waterRange,lastWater;
-    public float Lower=>Mini?miniLow:Depth==null || Depth.Low==Depth.Min?float.MinValue:Depth.Low;
-    public float Upper=>Mini || Depth==null?World.Water.Ceiling(FloorZ):Depth.High==Depth.Max?float.MaxValue:Depth.High;
+    public float Lower=>Mini?miniRange.low:Depth==null || Depth.Low==Depth.Min?float.MinValue:Depth.Low;
+    public float Upper=>Mini?miniRange.high:Depth==null?World.Water.Ceiling(FloorZ):Depth.High==Depth.Max?float.MaxValue:Depth.High;
     public float FocusZ=>Math.Max(Lower,Math.Min(Upper,FloorZ));
     bool VisibleAt(V p)=>p.Z>=Lower && p.Z<=Upper && Floors.Visible(p.Z-FocusZ,LimitToFloor) &&
         (p.Z+WaterMap.Shallow>=waterRange.top || p.Z>=WaterAt(p).bottom);
@@ -121,7 +121,7 @@ sealed class MapArt : IDisposable {
     public PointF Screen(V p)=>new PointF(Size.Width*.5f+(p.X-Center.X)*Scale, Size.Height*.5f+(p.Y-Center.Y)*Scale);
     public V Position(Point p)=>new V((p.X-Size.Width*.5f)/Scale+Center.X,(p.Y-Size.Height*.5f)/Scale+Center.Y,FocusZ);
     bool Inside(PointF p,int margin=0)=>p.X>=-margin && p.Y>=-margin && p.X<=Size.Width+margin && p.Y<=Size.Height+margin;
-    public Landmark Hit(Point p) {
+    public Landmark Hit(Point p,bool spatial=false) {
         var mouse=Ui.Units((PointF)p);
         Landmark selected=null;
         double best=double.MaxValue;
@@ -129,7 +129,8 @@ sealed class MapArt : IDisposable {
             double dx=pixel.X-mouse.X,dy=pixel.Y-mouse.Y;
             if(Math.Abs(dx)>=13 || Math.Abs(dy)>=13)continue;
             double distance=dx*dx+dy*dy;
-            if(distance>=best || !VisibleAt(mark.Point))continue;
+            // 3D hits already belong to the visible frame and have their own depth range.
+            if(distance>=best || (!spatial && !VisibleAt(mark.Point) && !LiftHint(mark,FloorZ,null)))continue;
             selected=mark;best=distance;
             if(best==0)break;
         }
@@ -603,6 +604,16 @@ sealed class MapArt : IDisposable {
     // same logical coordinates as the depth panel before checking for overlaps.
     bool InsideUi(PointF p,int margin=0)=>p.X>=-margin && p.Y>=-margin &&
         p.X<=Size.Width/Ui.Factor+margin && p.Y<=Size.Height/Ui.Factor+margin;
+    bool LiftHint(Landmark m,float floor,Terrain3D scene) {
+        const int radius=12,maxDrop=45;
+        if(m.Kind!=Kind.Lift || Math.Abs(m.Point.Z-floor)>maxDrop)return false;
+        if(scene!=null) {
+            if(!scene.LocalRange || scene.Visible(m.Point))return false;
+        } else if(WorldView || LimitToFloor || Depth?.Automatic==false ||
+            World.Water.Ceiling(floor)==float.MaxValue || VisibleAt(m.Point))return false;
+        var delta=m.Point-Player.Point;
+        return delta.X*delta.X+delta.Y*delta.Y<=radius*radius;
+    }
     void Marks(Graphics g,Terrain3D scene=null,V feet=default) {
         const float MiniLootHeightLimit=100;
         Hits.Clear();labels.Clear();areas.Clear();
@@ -631,12 +642,16 @@ sealed class MapArt : IDisposable {
         if(Trail.Available)foreach(var pin in Trail.Pins)Add(pin);
         if(scene==null && PassagePreview!=null)DrawPassage(g,PassagePreview);
         void Add(Landmark m) {
-            if(scene!=null && !scene.Visible(m.Point))return;
-            var p=Ui.Units(scene==null?Screen(m.Point):scene.Screen(m.Point));
-            if(!InsideUi(p,5) || (scene==null && !VisibleAt(m.Point)))return;
+            var at=m.Point;
+            bool lift=LiftHint(m,floor,scene);
+            // Draw the lift at the current landing, keeping its actual height for the label.
+            if(lift)at.Z=floor;
+            if(scene!=null && !scene.Visible(at))return;
+            var p=Ui.Units(scene==null?Screen(at):scene.Screen(at));
+            if(!InsideUi(p,5) || (scene==null && !VisibleAt(at)))return;
             float distance=Math.Abs(m.Point.Z-focus);
             if(Mini && distance>MiniLootHeightLimit && m.IsLoot)return;
-            if(scene==null && !WorldView && distance>Floors.Headroom && m.Kind!=Kind.Pin) {
+            if(scene==null && !WorldView && !lift && distance>Floors.Headroom && m.Kind!=Kind.Pin) {
                 var surface=Route.SurfaceAt(new V(m.Point.X,m.Point.Y,focus),LimitToFloor,Lower,Upper);
                 if(surface!=null && Math.Abs(surface.Center.Z-focus)+4<distance)return;
             }
@@ -658,6 +673,10 @@ sealed class MapArt : IDisposable {
             bool container=m.Kind==Kind.Chest || m.Kind==Kind.Secret;
             bool showName=m.Kind==Kind.Npc?scale>=3 && dz>=-45:m.Kind==Kind.Item && itemDetails;
             var arrow=dz>2.5f?"↑":dz< -2.5f?"↓":"";
+            if(arrow!="" && LiftHint(m,floor,scene)) {
+                PlaceLabel(g,p,(Mini?"":"升降机 ")+arrow+Math.Abs(dz).ToString("F0")+" m",White);
+                continue;
+            }
             if(!Mini && (landmark || container || showName)) {
                 string t=m.Kind==Kind.Secret && m.Contents!=null?"暗格":(detail ? m.Name : m.Area)??m.Name;
                 bool areaLabel=!detail && !string.IsNullOrEmpty(m.Area);
@@ -752,7 +771,7 @@ sealed class MapArt : IDisposable {
     public void Draw(Graphics g,Size size,bool cache=true) {
         TilesPainted=0;
         Size=size;int start=0;
-        if(Mini)miniLow=Route.WaterBelow(new V(Player.Point.X,Player.Point.Y,FloorZ));
+        if(Mini)miniRange=Route.AutoRange(new V(Player.Point.X,Player.Point.Y,FloorZ));
         // Changing either world-view handle must not put the ocean over the underground map.
         waterRange=WorldView?(float.MaxValue,float.MinValue):
             World.Water.Range(Lower,Upper,FloorZ,Mini || Depth==null || Depth.Automatic,Center);

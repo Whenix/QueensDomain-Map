@@ -34,9 +34,9 @@ sealed class DepthRange {
     public void Track(Vector3 point) {
         anchor=point;
         if(!Automatic || Dragging)return;
-        float bottom=route.WaterBelow(point);
-        Low=(int)Math.Max(Min,Math.Min(Max-1,bottom));
-        High=(int)Math.Max(Low+1,Math.Min(Max,route.World.Water.Ceiling(point.Z)));
+        var range=route.AutoRange(point);
+        Low=(int)Math.Max(Min,Math.Min(Max-1,range.low));
+        High=(int)Math.Max(Low+1,Math.Min(Max,range.high));
     }
     public void Follow3D(Vector3 player,float bottom,float ceiling) {
         anchor=player;

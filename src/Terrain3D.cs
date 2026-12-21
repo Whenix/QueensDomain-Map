@@ -112,6 +112,8 @@ sealed class Terrain3D:IDisposable {
     Size viewport;
     float zoom,scale,bottom,top,rise,bias;
     public float Scale=>zoom;
+    public bool LocalRange {get;private set;}
+    public bool RoofCut {get;private set;}
     V? roofAt;
     float roof;
     V roofCenter;
@@ -164,6 +166,64 @@ sealed class Terrain3D:IDisposable {
         V p=point-focus;
         return p.X*p.X+p.Y*p.Y<=Radius*Radius && p.Z>=bottom && p.Z<=top;
     }
+    // Use the displayed depth to choose a storey, then intersect the click ray
+    // with the walkable face. Its height can differ from the collision mesh.
+    public V? Pick(Route route,Point pixel) {
+        if(dirty || Count==0 || depth==null || reader.Cancelled || current!=route.Terrain || roadRange.world!=route.World ||
+           (uint)pixel.X>=viewport.Width || (uint)pixel.Y>=viewport.Height || width>viewport.Width || rise<=0)return null;
+        int x=(int)((pixel.X+.5)*width/viewport.Width),y=(int)((pixel.Y+.5)*height/viewport.Height);
+        int i=y*width+x;
+        bool solid=depth[i]>0;
+        // On a vertical wall, moving one scanline changes only world height.
+        // Metal grates may expose the side of a bar directly under a walkable top.
+        bool wall=solid && y>0 && y<height-1 &&
+            Math.Abs((depth[i+width]-depth[i])*scale*down.Z-1)<.05f &&
+            Math.Abs((depth[i]-depth[i-width])*scale*down.Z-1)<.05f;
+        int span=PassageSpan;
+        if(x<span || width-x<=span || y<span || height-y<=span)span=1;
+        bool passage=ShowPassages && passages[i]!=0 && x>0 && y>0 && x<width-1 && y<height-1 && PassageVisible(i,span);
+        if(!solid && !passage)return null;
+        float surface=depth[i]-bias;
+        float u=(pixel.X-viewport.Width*.5f)/zoom,v=(pixel.Y-viewport.Height*.5f)/zoom;
+        var cursor=new V(width*.5f+u*scale,height*.5f+v*scale,0);
+        var forward=new V(-right.Y,right.X,0);
+        V At(float z)=>center+right*u+forward*((v-down.Z*z)/rise)+V.UnitZ*z;
+        V? visible=null,hidden=null;
+        bool ambiguous=false;
+        float best=float.MaxValue;
+        void Test(Face face,bool metal=false) {
+            var corners=face.Corners;
+            V a=Project(corners[0]),b=Project(corners[1]);
+            for(int k=2;k<corners.Length;k++) {
+                var c=Project(corners[k]);
+                float z=WaterMap.Height(cursor,a,b,c);b=c;
+                if(z<bottom || z>top)continue;
+                float gap=Math.Abs(z-surface);
+                bool front=solid && gap<best && gap<=WaterMap.PavingDepth && (!wall || face.Material==Surface.Metal);
+                bool through=!metal && passage && gap>1.2f && Math.Abs(z)<=Floors.Headroom &&
+                    (Math.Abs(z)<=6?2:1)==passages[i];
+                if(!front && !through)continue;
+                var point=At(z);
+                if(!Visible(point))continue;
+                var water=route.World.Water.ColumnAt(point,waterRange.low,waterRange.high);
+                if(point.Z<water.bottom)continue;
+                if(through) {
+                    if(hidden.HasValue && Math.Abs(hidden.Value.Z-point.Z)>.05f)ambiguous=true;
+                    hidden=point;
+                } else if(gap<.65f || Math.Abs(water.level-center.Z-surface)<.05f) {
+                    if(metal && route.Nearest(point,1,.65f)<0)continue;
+                    visible=point;best=gap;
+                }
+            }
+        }
+        foreach(var face in roads)Test(face);
+        if(current!=null && current.Intersects(center,Radius,Radius))foreach(var face in current.Tops)Test(face);
+        if(!visible.HasValue && solid) {
+            var p=At(surface);
+            foreach(var face in route.World.NearMetal(p.X,p.Y,5,5))Test(face,true);
+        }
+        return visible??(ambiguous?null:hidden);
+    }
     // Clip each segment, including crossings with both ends outside this view.
     bool Clip(ref V a,ref V b) {
         V p=a-focus,d=b-a;
@@ -196,7 +256,7 @@ sealed class Terrain3D:IDisposable {
     }
     public void DrawRoute(Graphics g,Route route,V player,bool mini,float ui) {
         var path=route.Path;
-        if(!route.Goal.HasValue || path.Count<2)return;
+        if(!route.Goal.HasValue)return;
         using(var edge=new Pen(MapArt.Ink,(mini?5:7)*ui){LineJoin=LineJoin.Round})
         using(var line=new Pen(Color.FromArgb(255,202,77),(mini?2.5f:3.5f)*ui){LineJoin=LineJoin.Round})
         using(var visible=new GraphicsPath())
@@ -377,11 +437,14 @@ sealed class Terrain3D:IDisposable {
         foreach(var f in roads)Floor(f);
         if(current!=null && current.Intersects(center,Radius,Radius))foreach(var f in current.Tops)Floor(f);
     }
-    bool PassagePixel(int i,int span) {
+    int PassageSpan=>Math.Max(1,(int)(scale*.45f));
+    bool PassageVisible(int i,int span) {
         // A sliver at the edge of a post is too narrow to describe a passage.
         int rows=span*width;
-        if((passages[i-span]==0 && passages[i+span]==0) ||
-           (passages[i-rows]==0 && passages[i+rows]==0))return false;
+        return (passages[i-span]!=0 || passages[i+span]!=0) && (passages[i-rows]!=0 || passages[i+rows]!=0);
+    }
+    bool PassagePixel(int i,int span) {
+        if(!PassageVisible(i,span))return false;
         bool edge=passages[i-1]==0 || passages[i+1]==0 || passages[i-width]==0 || passages[i+width]==0;
         int tint=edge?unchecked((int)0xffa6dfff):Mix(pixels[i],0x467fa8);
         pixels[i]=passages[i]==2?tint:Mix(pixels[i],tint);
@@ -390,7 +453,7 @@ sealed class Terrain3D:IDisposable {
     void Outline() {
         // Highlight the near lip of a drop. Ignore the normal gradient of a slope.
         float step=Math.Max(.8f,1.4f/scale);
-        int span=Math.Max(1,(int)(scale*.45f));
+        int span=PassageSpan;
         for(int y=1;y<height-1;y++) {
             int end=(y+1)*width-1;
             int sample=y<span || height-y<=span?1:span;
@@ -421,7 +484,10 @@ sealed class Terrain3D:IDisposable {
     public void Draw(Graphics g,Route route,Size size,V point,V horizontal,V vertical,float magnification,V player,int radius,bool mini=false,bool moving=false,bool only=false) {
         viewport=size;focus=point;zoom=magnification;
         bool auto=Range.Automatic || only;
+        var local=Range.Automatic && !only?route.UndergroundRange(player):null;
+        LocalRange=local.HasValue;
         float floor=auto?point.Z-Below:Range.Low;
+        if(LocalRange)floor=local.Value.low;
         float readLow=floor;
         if(!mini && !only) {
             // The far corners at water level can lie well outside the circle at
@@ -431,7 +497,7 @@ sealed class Terrain3D:IDisposable {
             // different level. Only the open sea is a reliable distant horizon.
             if(!route.World.Water.AboveOcean(point))baseZ=Math.Max(baseZ,point.Z-radius);
             baseZ=Math.Max(baseZ,Range.Min);
-            if(auto)floor=Math.Min(floor,baseZ);
+            if(auto && !LocalRange)floor=Math.Min(floor,baseZ);
             float drop=Math.Max(0,point.Z-Math.Max(floor,baseZ));
             float across=size.Width*.5f/zoom;
             float halfHeight=size.Height*.5f/zoom;
@@ -443,7 +509,11 @@ sealed class Terrain3D:IDisposable {
             readLow=tilt>0?Math.Max(floor,point.Z-(halfHeight+radius*slope)/tilt):floor;
         }
         radius=Prepare(route,focus,radius,readLow,auto?point.Z+Above:Range.High);
-        if(Range.Automatic)Range.Follow3D(player,floor,Roof(player));
+        if(Range.Automatic) {
+            float roof=Roof(player);
+            RoofCut=roof<float.PositiveInfinity;
+            Range.Follow3D(player,floor,LocalRange?Math.Min(roof,local.Value.high):roof);
+        }
         float low=only?-Floors.SameFloor:floor-point.Z;
         float high=only?Floors.SameFloor:Range.High==Range.Max?float.PositiveInfinity:Range.High-point.Z;
         // Keep text, icons and routes sharp during a drag or while zooming
