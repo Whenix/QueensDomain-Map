@@ -19,6 +19,40 @@ sealed class Floors {
 
     public static bool IsUnderground(float height)=>height< -13;
 
+    // The lower rings and the side halls of the Tower of Knowledge share
+    // the same footprint every 12 m. Their floors are not tunnel outlines.
+    public static bool TowerStorey(Vector3 p)=>
+        p.X>=-55 && p.X<59 && p.Y>=-324 && p.Y< -213 && p.Z>=23 && p.Z<74;
+
+    // The flat map on the small northern platform looks over the flooded
+    // floor. Its outlet and the hidden wall are both above the water.
+    const int CavernVault=-94;
+    public static bool NorthPlatform(Vector3 p)=>
+        p.X>=-283 && p.X< -271 && p.Y>=181 && p.Y<197 && p.Z>=-173 && p.Z< -168;
+
+    // From the shore the tower, both arches and the cliff above the tunnel
+    // are landmarks. Inside the gallery only the lower wall courses remain.
+    public static (Rectangle area,int top) CavernView(Vector3 p) {
+        if(p.Z>=-176 && p.Z< -166 && p.X>=-318 && p.X< -192 && p.Y>=120 && p.Y<356) {
+            // Stop at the doors into the temple, the tower and the central galleries.
+            bool entrance=p.X< -282 && p.Y>=251 && p.Y<314;
+            bool shore=p.X>=-286 && (p.Y>=312 || (p.X< -262 && p.Y>=300));
+            bool east=p.X>=-222 && (p.Y<225 || p.Y>=241);
+            bool north=p.Y<165 || (p.X< -296 && p.Y<234);
+            if(entrance || shore || east || north)return (Rectangle.FromLTRB(-380,105,-158,365),CavernVault);
+            if(p.X>=-277 && p.X< -222 && p.Y>=231 && p.Y<312)
+                return (Rectangle.FromLTRB(-277,231,-209,315),-166);
+        }
+        // The high bridge overlooks the skull plateau. Keep the secret room
+        // at -137 m and the tablet beneath the bridge open when inside.
+        var ridge=Rectangle.FromLTRB(-286,226,-200,320);
+        if(p.Z>=-152 && p.Z<=-116 &&
+           ((p.X>=-302 && p.X<=-263 && p.Y>=206 && p.Y<=258) ||
+            (p.Z>=-134 && ridge.Contains((int)Math.Floor(p.X),(int)Math.Floor(p.Y)))))
+            return (ridge,-123);
+        return default;
+    }
+
     // World coordinates in metres. Keep each dungeon together across lifts and disconnected paths.
     public static (int low,int high)? UndergroundRange(Vector3 p) {
         if(!IsUnderground(p.Z))return null;
@@ -37,7 +71,7 @@ sealed class Floors {
             return p.Z>=-130?(-130,-66):(deep,-130);
         }
         // The mausoleum reaches -106 in the east. In the west the swamp starts at -101.
-        int split=p.X>=125?-110:-94;
+        int split=p.X>=125?-110:CavernVault;
         return p.Z>=split?(split,-2):(deep,split);
     }
 

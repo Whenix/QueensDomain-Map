@@ -55,7 +55,7 @@ sealed class GpuTerrain:IDisposable {
     Frame frame=new Frame(),spare=new Frame();
     readonly float[] clear=new float[4];
     readonly float[] view=new float[20];
-    FloorSection section;
+    ViewCut section;
     P heights;
     Update update;
     Clear clearColor;
@@ -138,7 +138,7 @@ sealed class GpuTerrain:IDisposable {
         Call<Viewports>(context,44)(context,1,new float[]{0,0,w,h,0,1});
     }
     public void Draw(CollisionIndex.Geometry faces,int w,int h,Vector3 center,Vector3 right,Vector3 down,
-        float scale,int radius,float low,float high,float bias,int[] pixels,float[] depth,bool mini,FloorSection cut) {
+        float scale,int radius,float low,float high,float bias,int[] pixels,float[] depth,bool mini,ViewCut cut) {
         if(w!=frame.Width || h!=frame.Height)Resize(w,h,mini);
         if(mini && spare.Width!=0)spare.Release();
         if(faces!=resident) {
@@ -157,7 +157,11 @@ sealed class GpuTerrain:IDisposable {
         view[4]=right.X;view[5]=right.Y;view[6]=right.Z;view[7]=scale;
         view[8]=down.X;view[9]=down.Y;view[10]=down.Z;view[11]=bias;
         view[12]=low;view[13]=high;view[14]=1f/w;view[15]=1f/h;
-        view[16]=center.X-(cut?.Left??0);view[17]=center.Y-(cut?.Top??0);view[18]=cut?.Size??0;
+        if(cut!=null) {
+            view[16]=Vector3.Dot(center-cut.Player,right)-cut.Left;
+            view[17]=Vector3.Dot(center-cut.Player,down)-cut.Top;
+        }
+        view[18]=cut?.Size??0;
         update(context,constants,0,P.Zero,view,0,0);
         for(int i=0;i<2;i++)clearColor(context,frame.Target[i],clear);
         clearDepth(context,frame.Target[2],1,1,0);
@@ -215,7 +219,8 @@ Outputs Pixel(Varying v) {
     float3 p=v.local;
     if(p.z<limits.x || p.z>limits.y || dot(p.xy,p.xy)>center.w)discard;
     if(section.z>0) {
-        float2 sampleAt=p.xy+section.xy-.5;
+        float2 sampleAt=float2(dot(p,across.xyz),dot(p,down.xyz))+section.xy-.5;
+        sampleAt=clamp(sampleAt,0,section.z-1.001);
         uint2 cell=uint2(sampleAt);
         uint size=(uint)section.z,i=cell.y*size+cell.x;
         float2 f=frac(sampleAt);

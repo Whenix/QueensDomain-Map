@@ -175,13 +175,14 @@ sealed class Canvas:Control {
         Art.WorldView=false;
         mode=track?Frame.Player:Frame.Manual;landmark=track?(V?)null:position;
         Art.Center=position;Art.FloorZ=position.Z;Art.Zoom=zoom;
-        Art.Depth.Track(position);
+        Art.Depth.Track(position,Art.LimitToFloor);
         Art.Depth.Reset();
         Invalidate();
     }
     V FloorAnchor {
         get {var p=landmark??Art.Player.Point;p.Z=Art.FloorZ;return p;}
     }
+    public void TrackDepth()=>Art.Depth.Track(FloorAnchor,Art.LimitToFloor);
     public void ShowFloor() {
         if(Art.WorldView)Art.Depth.Reset();
         Art.WorldView=false;
@@ -194,7 +195,7 @@ sealed class Canvas:Control {
         if(Preview)Art.FloorZ=Art.Stack.Height;
         Art.PassagePreview=null;
         landmark=null;
-        Art.Depth.Track(FloorAnchor);
+        TrackDepth();
         Art.Depth.ShowAll();
         Art.WorldView=true;
         mode=Frame.World;
@@ -212,7 +213,7 @@ sealed class Canvas:Control {
         // Dragging detaches the camera in XY only. A deliberately selected landmark keeps its own Z.
         if(landmark.HasValue)return;
         Art.FloorZ=height;
-        Art.Depth.Track(FloorAnchor);
+        TrackDepth();
         if(WholeMap)return;
         if(Follow){Art.Center=Art.Player.Point;return;}
         if(Math.Abs(framedFrom.Z-height)<=2.5f && V.DistanceSquared(framedFrom,FloorAnchor)<=900)return;
@@ -711,6 +712,7 @@ sealed class Explorer:Form {
         view.ThisFloorOnly=!large.LimitToFloor;
         if(large.WorldView)large.Depth.Reset();
         large.WorldView=false;
+        map.TrackDepth();
         if(map.Overview)map.ShowFloor();
         hover=null;Message();
     }

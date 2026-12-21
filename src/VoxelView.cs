@@ -13,12 +13,17 @@ sealed class VoxelView:Control {
     readonly MapArt art;
     readonly Action<V> pin;
     public readonly Terrain3D Scene;
-    readonly Button layers,passages;
+    readonly Button layers,passages,depthMode;
     UiScale Ui=>art.Ui;
     int Header=>Ui.Px(54);
+    Rectangle RadiusBox=>Scene.Range.Automatic && Scene.ShowPassages
+        ?new Rectangle(Width-Ui.Px(282),Ui.Px(7),Ui.Px(266),Ui.Px(40)):Rectangle.Empty;
+    Rectangle RadiusTrack=>Rectangle.FromLTRB(RadiusBox.Left+Ui.Px(78),Ui.Px(12),RadiusBox.Right-Ui.Px(56),Header-Ui.Px(12));
+    bool draggingRadius,overRadius;
+    int radiusWheel;
     Point FieldPoint(MouseEventArgs e)=>Ui.Units(new Point(e.X,e.Y-Header));
     float yaw,pitch,zoom,scale;
-    bool only;
+    bool highlight;
     V right,down,center;
     V? anchor;
     MouseButtons drag;
@@ -30,12 +35,16 @@ sealed class VoxelView:Control {
     Landmark Hovered=>pointer.HasValue?art.Hit(pointer.Value,spatial:true):null;
     bool OverControls(Point point)=>Scene.Range.Bounds.Contains(point) || scaleBar.Contains(point) ||
         (point.X-47)*(point.X-47)+(point.Y-47)*(point.Y-47)<=30*30;
-    void Hover(Point? pixel) {
+    void Hover(Point? pixel,bool radius=false) {
         var before=Hovered;
         pointer=pixel;
-        if(before!=Hovered)Invalidate(new Rectangle(0,0,Width,Header));
+        if(before!=Hovered || overRadius!=radius)Invalidate(new Rectangle(0,0,Width,Header));
+        overRadius=radius;
     }
-    protected override void OnMouseLeave(EventArgs e)=>Hover(null);
+    protected override void OnMouseLeave(EventArgs e) {
+        Hover(null);radiusWheel=0;
+        if(!Capture)Cursor=Cursors.Default;
+    }
     public VoxelView(MapArt source,Terrain3D scene,Action flat,Action fold,Action<V> pin) {
         art=source;Scene=scene;this.pin=pin;Dock=DockStyle.Fill;DoubleBuffered=true;ResizeRedraw=true;BackColor=Sea;
         AccessibleName="3D 地图";
@@ -44,23 +53,34 @@ sealed class VoxelView:Control {
             button.Click+=(s,e)=>{action();if(!IsDisposed){Focus();Invalidate();}};
             Controls.Add(button);return button;
         }
+        depthMode=Add("",()=>{
+            if(Scene.Range.Automatic)Scene.Range.Manual();
+            else Scene.Range.Reset();
+            Hover(null);
+        });
+        UpdateDepthMode();
         passages=Add("",()=>{Scene.TogglePassages();UpdatePassages();});
         UpdatePassages();
-        layers=Add("只看本层",()=>{only=!only;UpdateLayers();});
+        layers=Add("突出本层",()=>{highlight=!highlight;UpdateLayers();});
         Add("回到位置",ResetView);
         Add("收起  M",fold);
         var toggle=Add("2D 地图",flat);
         toggle.ForeColor=Gold;toggle.FlatAppearance.BorderColor=Gold;
         Home();
     }
+    void UpdateDepthMode() {
+        bool automatic=Scene.Range.Automatic;
+        depthMode.Text=automatic?"深度  自动":"深度  手动";
+        depthMode.ForeColor=automatic?Green:Gold;
+    }
     void UpdatePassages() {
         passages.Text=Scene.ShowPassages?"通道透视  开":"通道透视  关";
         passages.ForeColor=Scene.ShowPassages?Color.FromArgb(166,223,255):Muted;
     }
-    void UpdateLayers()=>layers.Text=only?"显示多层":"只看本层";
+    void UpdateLayers()=>layers.Text=highlight?"恢复配色":"突出本层";
     public void ResetView() {Scene.Range.Reset();Home();}
     void Home() {
-        yaw=.58f;pitch=.82f;zoom=1;anchor=null;only=false;
+        yaw=.58f;pitch=.82f;zoom=1;anchor=null;highlight=false;
         UpdateLayers();Invalidate();
     }
     protected override void OnResize(EventArgs e) {
@@ -68,10 +88,30 @@ sealed class VoxelView:Control {
         int n=Controls.Count;
         if(n==0)return;
         int gap=Ui.Px(8);
-        int w=Math.Min(Ui.Px(124),Math.Max(1,(Width-Ui.Px(24))/n-gap));
+        // Leave the scale bar free when the game runs in a small window.
+        int row=Math.Min(Width-Ui.Px(172),Math.Max(Width/2,Ui.Px(664)));
+        int w=Math.Min(Ui.Px(124),Math.Max(1,(row-Ui.Px(16))/n-gap));
         for(int i=0;i<n;i++)Controls[i].SetBounds(Width-Ui.Px(16)-w-(n-1-i)*(w+gap),Height-Ui.Px(52),w,Ui.Px(36));
     }
+    void SetRadius(int value) {
+        int before=Scene.Range.AutoRadius;
+        Scene.Range.SetRadius(value);
+        if(before!=Scene.Range.AutoRadius)Invalidate();
+    }
+    void DragRadius(int x) {
+        var rail=RadiusTrack;
+        double fraction=(x-rail.Left)/(double)rail.Width;
+        SetRadius(DepthRange.MinRadius+(int)Math.Round(fraction*(DepthRange.MaxRadius-DepthRange.MinRadius)));
+    }
     protected override void OnMouseDown(MouseEventArgs e) {
+        if(RadiusBox.Contains(e.Location)) {
+            Focus();Hover(null,true);radiusWheel=0;
+            if(e.Button==MouseButtons.Right)SetRadius(DepthRange.MinRadius);
+            else if(e.Button==MouseButtons.Left && Rectangle.Inflate(RadiusTrack,Ui.Px(8),0).Contains(e.Location)) {
+                draggingRadius=true;Capture=true;Cursor=Cursors.SizeWE;DragRadius(e.X);
+            }
+            return;
+        }
         if(e.Y<Header || (e.Button!=MouseButtons.Left && e.Button!=MouseButtons.Right))return;
         Hover(null);
         var panel=Scene.Range;
@@ -79,7 +119,6 @@ sealed class VoxelView:Control {
         if(panel.Bounds.Contains(p)) {
             if(e.Button==MouseButtons.Left) {
                 Focus();
-                if(!panel.Collapsed && p.Y>=panel.Bounds.Top+39){only=false;UpdateLayers();}
                 panel.Begin(p);Capture=panel.Dragging;Invalidate();
             }
             return;
@@ -88,6 +127,7 @@ sealed class VoxelView:Control {
     }
     bool IsDrag(Point p)=>Math.Abs(p.X-origin.X)+Math.Abs(p.Y-origin.Y)>=Ui.Px(4);
     protected override void OnMouseMove(MouseEventArgs e) {
+        if(draggingRadius){DragRadius(e.X);return;}
         if(Scene.Range.Dragging) {
             var range=Scene.Range;
             var before=(range.Low,range.High,range.Automatic);
@@ -96,7 +136,9 @@ sealed class VoxelView:Control {
             return;
         }
         if(drag==MouseButtons.None) {
-            Hover(e.Y<Header || OverControls(FieldPoint(e))?null:new Point(e.X,e.Y-Header));
+            bool radius=RadiusBox.Contains(e.Location);
+            Cursor=radius?Cursors.Hand:Cursors.Default;
+            Hover(e.Y<Header || OverControls(FieldPoint(e))?null:new Point(e.X,e.Y-Header),radius);
             return;
         }
         if(scale<=0 || previous==e.Location)return;
@@ -116,6 +158,9 @@ sealed class VoxelView:Control {
         Invalidate();
     }
     protected override void OnMouseUp(MouseEventArgs e) {
+        if(draggingRadius && e.Button==MouseButtons.Left) {
+            DragRadius(e.X);Capture=false;Hover(null,RadiusBox.Contains(e.Location));Invalidate();return;
+        }
         if(Scene.Range.Dragging && e.Button==MouseButtons.Left) {
             Scene.Range.Move(FieldPoint(e).Y);Scene.Range.End();Capture=false;Invalidate();return;
         }
@@ -138,17 +183,21 @@ sealed class VoxelView:Control {
     }
     protected override void OnMouseCaptureChanged(EventArgs e) {
         base.OnMouseCaptureChanged(e);
-        if(!Capture){Scene?.Range.End();drag=MouseButtons.None;Cursor=Cursors.Default;Invalidate();}
+        if(!Capture){Scene?.Range.End();draggingRadius=false;drag=MouseButtons.None;Cursor=Cursors.Default;Invalidate();}
     }
     protected override void OnMouseWheel(MouseEventArgs e) {
         var p=FieldPoint(e);
-        if(Scene.Range.Dragging)return;
+        if(Scene.Range.Dragging || draggingRadius)return;
+        if(RadiusBox.Contains(e.Location)) {
+            radiusWheel+=e.Delta;
+            SetRadius(Scene.Range.AutoRadius+radiusWheel/120);
+            radiusWheel%=120;
+            return;
+        }
         if(Scene.Range.Bounds.Contains(p)) {
             if(Scene.Range.Collapsed)return;
-            only=false;UpdateLayers();
             Scene.Range.Wheel(p,e.Delta);
         } else if((ModifierKeys&Keys.Shift)!=0) {
-            only=false;UpdateLayers();
             Scene.Range.NudgeTop(art.Stack.Height,e.Delta/120);
         } else {
             float next=Math.Max(Scene.Hardware?.35f:.5f,Math.Min(5,zoom*(float)Math.Pow(1.2,e.Delta/120.0)));
@@ -166,10 +215,11 @@ sealed class VoxelView:Control {
         var g=e.Graphics;
         field=new Size(Width,Height-Header);
         var player=art.Player.Point;player.Z=art.Stack.Height;
-        center=anchor??player;center.Z=only?player.Z:Scene.FocusHeight(player.Z);
+        center=anchor??player;center.Z=Scene.FocusHeight(player.Z);
         var depth=Scene.Range;
         var units=Ui.Units(field);
-        depth.Layout(new Size(units.Width,units.Height-54));
+        UpdateDepthMode();
+        depth.Layout(new Size(units.Width,units.Height-54),hideAutomatic:true);
         float s=(float)Math.Sin(yaw),c=(float)Math.Cos(yaw),rise=(float)Math.Sin(pitch);
         right=new V(c,-s,0);down=new V(s*rise,c*rise,-(float)Math.Cos(pitch));
         scale=zoom*Math.Min(field.Width*.46f,field.Height*.65f)/Overlay.Radius;
@@ -180,7 +230,7 @@ sealed class VoxelView:Control {
         var state=g.Save();
         g.TranslateTransform(0,Header);
         Grid(g,radius);
-        Scene.Draw(g,art.Route,field,center,right,down,scale,player,radius,moving:drag!=MouseButtons.None || depth.Dragging,only:only);
+        Scene.Draw(g,art.Route,field,center,right,down,scale,player,radius,moving:drag!=MouseButtons.None || depth.Dragging || draggingRadius,highlightFloor:highlight);
         Decorate(g,art,Scene,player,field);
         Ui.Apply(g);
         if(!Scene.HasTerrain)MapArt.Text(g,Scene.Loading?"正在读取附近的地形":"当前范围没有可显示的地形，点击“回到位置”返回角色处",units.Width*.5f,units.Height*.66f,White,null,true);
@@ -189,6 +239,15 @@ sealed class VoxelView:Control {
         g.Restore(state);
         using(var panel=new SolidBrush(Color.FromArgb(27,39,39)))g.FillRectangle(panel,0,0,Width,Header);
         var title=new Rectangle(Ui.Px(18),0,Math.Max(0,Width-Ui.Px(36)),Header);
+        if(!RadiusBox.IsEmpty) {
+            DrawRadius(g);
+            title.Width=Math.Max(0,RadiusBox.Left-title.Left-Ui.Px(12));
+            if(overRadius || draggingRadius) {
+                TextRenderer.DrawText(g,$"拖动调整透视半径    滚轮微调    右键恢复 {DepthRange.MinRadius} m",Font,title,White,
+                    TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
+                return;
+            }
+        }
         if(Hovered is Landmark mark) {
             TextRenderer.DrawText(g,art.Describe(mark),Font,title,White,
                 TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
@@ -196,14 +255,35 @@ sealed class VoxelView:Control {
         }
         string area=art.World.AreaAt(player);
         string status=art.Route.Goal.HasValue?"     "+art.Route.Status:"";
-        string range=only?"本层 ±2.5 m":depth.Automatic?Scene.RoofCut?"通道内 · 已隐藏顶部":"自动跟随":$"{depth.Low} ～ {depth.High} m";
-        if(Scene.ShowPassages && Width>=Ui.Px(840)) {
+        string range=depth.Automatic?Scene.RoofCut?"已移开头顶遮挡":"自动跟随":$"{depth.Low} ～ {depth.High} m";
+        if(highlight)range+=" · 突出本层";
+        if(Scene.ShowPassages && title.Width>=Ui.Px(804)) {
             title.Width-=Ui.Px(208);
-            TextRenderer.DrawText(g,"浅蓝轮廓标出被挡住的通道",Font,new Rectangle(Width-Ui.Px(226),0,Ui.Px(208),Header),
+            TextRenderer.DrawText(g,"浅蓝轮廓标出被挡住的通道",Font,new Rectangle(title.Right,0,Ui.Px(208),Header),
                 passages.ForeColor,TextFormatFlags.Right|TextFormatFlags.VerticalCenter);
         }
         if(title.Width>Ui.Px(55))TextRenderer.DrawText(g,$"3D 地图  ·  {(Scene.Hardware?"GPU":"CPU")}    /    {area}      {(art.Live?"脚下":"上次位置")} {player.Z:F1} m     {range}{status}",
             Font,title,White,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
+    }
+    void DrawRadius(Graphics g) {
+        var box=RadiusBox;
+        var track=RadiusTrack;
+        int value=Scene.Range.AutoRadius;
+        float progress=(value-DepthRange.MinRadius)/(float)(DepthRange.MaxRadius-DepthRange.MinRadius);
+        float x=track.Left+track.Width*progress,y=Header*.5f;
+        var state=g.Save();
+        g.SmoothingMode=SmoothingMode.AntiAlias;
+        using(var line=new Pen(Color.FromArgb(76,99,96),Ui.Px(4)))
+        using(var knob=new SolidBrush(Gold)) {
+            g.DrawLine(line,track.Left,y,track.Right,y);
+            line.Color=Gold;g.DrawLine(line,track.Left,y,x,y);
+            int r=Ui.Px(draggingRadius?7:6);
+            g.FillEllipse(knob,x-r,y-r,2*r,2*r);
+        }
+        g.Restore(state);
+        const TextFormatFlags align=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine;
+        TextRenderer.DrawText(g,"透视半径",Font,box,White,align|TextFormatFlags.Left);
+        TextRenderer.DrawText(g,value+" m",Font,box,Gold,align|TextFormatFlags.Right);
     }
     public static void DrawMini(Graphics g,Size size,MapArt art,Terrain3D scene) {
         var player=art.Player.Point;player.Z=art.Stack.Height;

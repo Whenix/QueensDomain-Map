@@ -119,6 +119,7 @@ sealed class WaterMap {
         }
         return (best,bottom);
     }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     internal static float Height(V p,V a,V b,V c) {
         var u=b-a;var v=c-a;var q=p-a;
         float det=u.X*v.Y-u.Y*v.X;

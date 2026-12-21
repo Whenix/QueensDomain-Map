@@ -45,8 +45,9 @@ class Route {
         lastWaterPoint=point;
         return lastWaterLevel;
     }
-    public (float low,float high) AutoRange(V feet) {
+    public (float low,float high) AutoRange(V feet,bool only=false) {
         var area=Floors.UndergroundRange(feet);
+        if(!only && area.HasValue && Floors.NorthPlatform(feet))return (-168,area.Value.high);
         return area.HasValue?area.Value:(WaterBelow(feet),World.Water.Ceiling(feet.Z));
     }
     static float Distance2(V p,V a,V b) {

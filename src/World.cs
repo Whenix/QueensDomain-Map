@@ -43,6 +43,7 @@ class Face {
     public Surface Material;
     public Color[] CornerColors;
     public int Border;
+    public bool PassageCandidate;
     // Only navigation faces have neighbours.
     public List<(int index,V through)> Next;
 }

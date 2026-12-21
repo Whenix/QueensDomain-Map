@@ -69,6 +69,43 @@ sealed partial class WorldLoader {
                 Connect(a.Index,b2.Index,At(a,(l+r)/2));
             }
         }
+        MarkPassageCandidates();
+    }
+
+    // Classify whole connected floors so the edge of the loaded mesh can't become an entrance.
+    void MarkPassageCandidates() {
+        var seen=new bool[Ground.Count];
+        var group=new List<int>();
+        // Two sweeps estimate the horizontal span, including diagonally running corridors.
+        Vector2 Farthest(Vector2 origin) {
+            var far=origin;
+            float best=0;
+            foreach(int i in group)foreach(var v in Ground[i].Corners) {
+                var p=new Vector2(v.X,v.Y);
+                float d=Vector2.DistanceSquared(origin,p);
+                if(d>best){best=d;far=p;}
+            }
+            return far;
+        }
+        for(int start=0;start<Ground.Count;start++) {
+            if(seen[start] || Ground[start].Next.Count==0)continue;
+            group.Clear();group.Add(start);seen[start]=true;
+            var center=Ground[start].Center;
+            float low=center.Z,high=low,area=0;
+            for(int j=0;j<group.Count;j++) {
+                var f=Ground[group[j]];
+                foreach(var e in f.Next)if(!seen[e.index]){seen[e.index]=true;group.Add(e.index);}
+                var v=f.Corners;
+                foreach(var p in v){low=Math.Min(low,p.Z);high=Math.Max(high,p.Z);}
+                for(int k=2;k<v.Length;k++)area+=Math.Abs(V.Cross(v[k-1]-v[0],v[k]-v[0]).Z)*.5f;
+            }
+            // Stairs and long routes can be roofed end to end. On shorter level floors,
+            // distinguish narrow corridors from isolated halls and ring platforms by area.
+            var end=Farthest(new Vector2(center.X,center.Y));
+            float span2=Vector2.DistanceSquared(end,Farthest(end));
+            if(high-low>Floors.SameFloor || span2>=72*72 || (span2>=12*12 && area*4<span2))
+                foreach(int i in group)Ground[i].PassageCandidate=!Floors.TowerStorey(Ground[i].Center);
+        }
     }
 }
 }

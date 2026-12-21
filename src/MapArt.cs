@@ -50,6 +50,9 @@ sealed class MapArt : IDisposable {
     public float FocusZ=>Math.Max(Lower,Math.Min(Upper,FloorZ));
     bool VisibleAt(V p)=>p.Z>=Lower && p.Z<=Upper && Floors.Visible(p.Z-FocusZ,LimitToFloor) &&
         (p.Z+WaterMap.Shallow>=waterRange.top || p.Z>=WaterAt(p).bottom);
+    // On the north platform a route can start below the displayed walkways.
+    bool RouteVisible(V p)=>VisibleAt(p) || ((Mini || Depth?.Automatic==true) &&
+        FloorZ<Lower && Math.Abs(p.Z-FloorZ)<=Floors.SameFloor);
     (float level,float bottom) WaterAt(V p)=>World.Water.ColumnAt(p,waterRange.bottom,waterRange.top);
     public V? Target(Point pixel) {
         var mark=Hit(pixel);
@@ -62,6 +65,17 @@ sealed class MapArt : IDisposable {
             float floor=WaterMap.HeightAt(face,p);
             if(floor<water.bottom || !Floors.Visible(floor-FocusZ,LimitToFloor))return null;
             return new V(p.X,p.Y,floor);
+        }
+        // When looking over the water, a blank part of the player's own
+        // platform must not snap to a path on the cliff above it.
+        if((Mini || Depth?.Automatic==true) && FloorZ<Lower && !LimitToFloor) {
+            var feet=new V(p.X,p.Y,FloorZ);
+            if(Floors.NorthPlatform(feet) && Route.SurfaceAt(p,false,Lower,Upper)==null) {
+                float low=FloorZ-Floors.SameFloor;
+                var platform=Route.SurfaceAt(feet,true,low,Lower);
+                if(platform!=null && platform.Center.Z>=World.Water.ColumnAt(feet,low,Lower).bottom)
+                    return new V(p.X,p.Y,platform.Center.Z);
+            }
         }
         var target=Route.Snap(p,LimitToFloor,Lower,Upper);
         return VisibleAt(target)?target:(V?)null;
@@ -434,7 +448,7 @@ sealed class MapArt : IDisposable {
     // Tile boundaries must not split the runs used for simplification or restart dotted lines.
     bool ProjectLines(IReadOnlyList<V> points,bool route,int start,int inset,bool clip,Action<PointF[],bool> emit,Terrain3D scene=null) {
         PointF Project(V p)=>scene==null?Screen(p):scene.Screen(p);
-        bool Visible(V p)=>scene==null?VisibleAt(p):scene.Visible(p);
+        bool Visible(V p)=>scene==null?(route?RouteVisible(p):VisibleAt(p)):scene.Visible(p);
         float floor=scene==null?FloorZ:Stack.Height;
         bool faded=false;
         int count=0;
@@ -667,7 +681,7 @@ sealed class MapArt : IDisposable {
         return delta.X*delta.X+delta.Y*delta.Y<=radius*radius;
     }
     void DrawPartialStart(Graphics g,V start,Terrain3D scene=null) {
-        if(scene==null?!VisibleAt(start):!scene.Visible(start))return;
+        if(scene==null?!RouteVisible(start):!scene.Visible(start))return;
         var p=Ui.Units(scene==null?Screen(start):scene.Screen(start));
         if(!InsideUi(p,6))return;
         float r=Mini?4:6;
@@ -863,7 +877,7 @@ sealed class MapArt : IDisposable {
     public void Draw(Graphics g,Size size,bool cache=true) {
         TilesPainted=0;
         Size=size;int start=0;
-        if(Mini)miniRange=Route.AutoRange(new V(Player.Point.X,Player.Point.Y,FloorZ));
+        if(Mini)miniRange=Route.AutoRange(new V(Player.Point.X,Player.Point.Y,FloorZ),LimitToFloor);
         // Changing either world-view handle must not put the ocean over the underground map.
         waterRange=WorldView?(float.MaxValue,float.MinValue):
             World.Water.Range(Lower,Upper,FloorZ,Mini || Depth==null || Depth.Automatic,Center);
@@ -888,7 +902,7 @@ sealed class MapArt : IDisposable {
         Marks(g);
         if(Route.PartialStart is V partial)DrawPartialStart(g,partial);
         var viewport=UiSize;
-        if(Route.Goal.HasValue && VisibleAt(Route.Goal.Value)) {
+        if(Route.Goal.HasValue && RouteVisible(Route.Goal.Value)) {
             var target=Ui.Units(Screen(Route.Goal.Value));
             float cx=viewport.Width*.5f,cy=viewport.Height*.5f,dx=target.X-cx,dy=target.Y-cy;
             double len=Math.Sqrt(dx*dx+dy*dy);

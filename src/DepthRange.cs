@@ -8,7 +8,12 @@ namespace QueensMap {
 sealed class DepthRange {
     readonly Route route;
     Vector3 anchor;
+    bool only;
     public bool Automatic {get;private set;}
+    // The 3D views share this range even when the scene is recreated.
+    public const int MinRadius=Overlay.Radius,MaxRadius=2*Overlay.Radius;
+    public int AutoRadius {get;private set;}=MinRadius;
+    public void SetRadius(int metres)=>AutoRadius=Math.Max(MinRadius,Math.Min(MaxRadius,metres));
     public readonly int Min,Max;
     public int Low {get;private set;}
     public int High {get;private set;}
@@ -31,10 +36,10 @@ sealed class DepthRange {
         Max=Math.Max(Min+10,10*(int)Math.Ceiling(world.Bounds.high.Z/10));
         Reset();
     }
-    public void Track(Vector3 point) {
-        anchor=point;
+    public void Track(Vector3 point,bool currentFloor=false) {
+        anchor=point;only=currentFloor;
         if(!Automatic || Dragging)return;
-        var range=route.AutoRange(point);
+        var range=route.AutoRange(point,only);
         Low=(int)Math.Max(Min,Math.Min(Max-1,range.low));
         High=(int)Math.Max(Low+1,Math.Min(Max,range.high));
     }
@@ -52,14 +57,12 @@ sealed class DepthRange {
         }
         Adjust(Part.Upper,Low,High,direction);
     }
-    public bool IncludeLanding(float height) {
-        if(!Automatic || Dragging || High>=height || High==Max)return false;
-        High=Math.Min(Max,(int)Math.Ceiling(height));
-        return true;
-    }
-    public void Reset(){End();Automatic=true;wheelRemainder=0;Track(anchor);}
+    public void Reset(){End();Automatic=true;wheelRemainder=0;Track(anchor,only);}
+    // Start at the displayed limits and hold them even before the first drag.
+    public void Manual(){End();Automatic=false;wheelRemainder=0;Collapsed=false;}
     public void ShowAll(){End();Automatic=false;wheelRemainder=0;Low=Min;High=Max;}
-    public void Layout(Size size) {
+    public void Layout(Size size,bool hideAutomatic=false) {
+        if(hideAutomatic && Automatic){Bounds=Rectangle.Empty;return;}
         // Leave room for one row of icons above and two columns on the right.
         const int top=26,right=48,width=132;
         int height=Collapsed?54:Math.Min(452,Math.Max(204,size.Height-2*top));
@@ -108,6 +111,7 @@ sealed class DepthRange {
         wheelRemainder%=120;
     }
     public void Draw(Graphics g,float playerZ,bool worldView) {
+        if(Bounds.IsEmpty)return;
         int x=Bounds.Left,y=Bounds.Top,mid=x+66;
         using(var card=new SolidBrush(Color.FromArgb(245,13,25,27)))
         using(var border=new Pen(Color.FromArgb(74,96,92)))
