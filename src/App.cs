@@ -295,12 +295,12 @@ sealed class Explorer:Form {
     [DllImport("user32.dll")]static extern bool RegisterHotKey(IntPtr h,int id,int flags,int key);
     [DllImport("user32.dll")]static extern bool UnregisterHotKey(IntPtr h,int id);
     [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr handle);
-    const int MapHotkeyId=1,MiniHotkeyId=2,NoRepeat=0x4000;
+    const int MapHotkeyId=1,ViewHotkeyId=2,NoRepeat=0x4000;
     bool menu;
     bool keysOn,anyFailed,alternateMapKey;
     readonly MiniShortcut shortcut;
     readonly Button shortcutButton;
-    bool choosingKey,miniKeyOn,miniConflict;
+    bool choosingKey,viewKeyOn,viewConflict;
     string keyHint;
     readonly Game game=new Game();
     readonly Receiver receiver=new Receiver();
@@ -566,11 +566,11 @@ sealed class Explorer:Form {
             TextRenderer.DrawText(g,"回廊",legend.Font,new Point(Ui.Px(178),Ui.Px(5)),Purple);
         };
         shortcut=new MiniShortcut(trail.DirectoryPath);
-        LabelAt("小地图快捷键",245,25,Gold,13,true);
+        LabelAt("地图快捷键",245,25,Gold,13,true);
         LabelAt("切换 2D / 3D",275,36,White,13).Width=106;
         shortcutButton=Btn(shortcut.Caption,126,275,72,()=>ChooseKey(!choosingKey));
         shortcutButton.Name="MiniShortcut";shortcutButton.ForeColor=Gold;
-        shortcutButton.MouseEnter+=(o,e)=>map.Hint("点击后按下新键。快捷键只在游戏中显示小地图时生效。");
+        shortcutButton.MouseEnter+=(o,e)=>map.Hint("点击后按下新键。大地图打开时切换大地图，收起后只切换小地图。");
         shortcutButton.MouseLeave+=(o,e)=>map.Hint(null);
         shortcutButton.Leave+=(o,e)=>ChooseKey(false);
         Btn("重置",203,275,45,()=>BindKey(MiniShortcut.Default)).Font=viewFont;
@@ -609,7 +609,7 @@ sealed class Explorer:Form {
                 else BindKey(e.KeyData);
             } else if(e.KeyCode==Keys.Escape){e.SuppressKeyPress=true;Fold(true);}
         };
-        FormClosed+=(o,e)=>{timer.Stop();KeysActive(false);MiniKeyActive(false);volume?.Scene.Dispose();overlay.Close();large.Dispose();lootFeed.Dispose();session.Finish(receiver.Read());};
+        FormClosed+=(o,e)=>{timer.Stop();KeysActive(false);ViewKeyActive(false);volume?.Scene.Dispose();overlay.Close();large.Dispose();lootFeed.Dispose();session.Finish(receiver.Read());};
     }
     public void Start() {var window=Handle;receiver.Start();timer.Start();Tick();}
     void Fold(bool focus) {
@@ -672,7 +672,7 @@ sealed class Explorer:Form {
         if(game.Window==IntPtr.Zero || !view.Live || menu)return;
         var area=Overlay.Viewport(game.Window);
         if(area.Height<300)return;
-        MiniKeyActive(false);overlay.Hide();FitWindow(area);
+        overlay.Hide();FitWindow(area);
         if(map.Preview)Home();
         else if(map.Follow)map.TrackFloor(ground);
         else if(map.Overview)map.ShowFloor();
@@ -705,7 +705,7 @@ sealed class Explorer:Form {
             status.Text=session.Warning??"左键平移    右键旋转    滚轮缩放    Shift + 滚轮调整上限    Esc 收起";
             return;
         }
-        status.Text=keyHint??hover??session.Warning??preferenceWarning??(miniConflict?"小地图快捷键被占用，请在左侧重新设置。":route.Goal.HasValue?route.Status:alternateMapKey?"M 被占用，请用 Alt + M 展开或收起地图。":anyFailed?"部分快捷键被占用，可使用侧栏按钮":
+        status.Text=keyHint??hover??session.Warning??preferenceWarning??(viewConflict?"地图切换键被占用，请在左侧重新设置。":route.Goal.HasValue?route.Status:alternateMapKey?"M 被占用，请用 Alt + M 展开或收起地图。":anyFailed?"部分快捷键被占用，可使用侧栏按钮":
              world.Limits==MapLimit.None?"":"部分游戏资源无法读取，已保留可用图层。详情见 status.log。");
     }
     void KeysActive(bool active) {
@@ -716,29 +716,32 @@ sealed class Explorer:Form {
         if(anyFailed)alternateMapKey=RegisterHotKey(Handle,MapHotkeyId,NoRepeat|alt,(int)Keys.M);
     }
     void ChooseKey(bool start) {
-        if(start)KeysActive(false);
+        if(start){KeysActive(false);ViewKeyActive(false);}
         choosingKey=start;
         shortcutButton.Text=start?"请按键":shortcut.Caption;
         keyHint=start?"按一个字母、数字、标点或 F1 至 F11。M 用于大地图，Esc 取消。":null;
         Message();
     }
     void BindKey(Keys key) {
+        ViewKeyActive(false);
         if(MiniShortcut.Name(key)==null) {
             keyHint="请换一个单键。M 用于大地图，Esc 取消。";
-        } else if(!RegisterHotKey(Handle,MiniHotkeyId,NoRepeat,(int)key)) {
+        } else if(!RegisterHotKey(Handle,ViewHotkeyId,NoRepeat,(int)key)) {
             keyHint="这个键已被占用，请换一个。";
         } else {
-            UnregisterHotKey(Handle,MiniHotkeyId);
-            if(shortcut.Save(key)){miniConflict=false;ChooseKey(false);return;}
+            UnregisterHotKey(Handle,ViewHotkeyId);
+            if(shortcut.Save(key)){viewConflict=false;ChooseKey(false);return;}
             keyHint="快捷键未能保存，已保留原设置。";
         }
         Message();
     }
-    void MiniKeyActive(bool active) {
-        if(active==miniKeyOn)return;
-        miniKeyOn=active;
-        if(active)miniConflict=!RegisterHotKey(Handle,MiniHotkeyId,NoRepeat,(int)shortcut.Key);
-        else if(!miniConflict)UnregisterHotKey(Handle,MiniHotkeyId);
+    bool LargeViewActive(IntPtr active)=>Visible && !choosingKey && !locations.DroppedDown &&
+        (active==Handle || (active!=IntPtr.Zero && active==game.Window));
+    void ViewKeyActive(bool active) {
+        if(active==viewKeyOn)return;
+        viewKeyOn=active;
+        if(active)viewConflict=!RegisterHotKey(Handle,ViewHotkeyId,NoRepeat,(int)shortcut.Key);
+        else if(!viewConflict)UnregisterHotKey(Handle,ViewHotkeyId);
     }
     void ToggleMini() {
         mini3D=overlay.Scene==null;
@@ -749,9 +752,12 @@ sealed class Explorer:Form {
     }
     bool MenuOpen(Pose live)=>live==null || (live.Menu && !Hud.InPlay(game.Window,live.Save.slot==null));
     protected override void WndProc(ref Message msg) {
-        if(msg.Msg==0x312 && msg.WParam==(IntPtr)MiniHotkeyId) {
-            if(miniKeyOn && !miniConflict && !Visible && overlay.Visible && !menu && game.Window!=IntPtr.Zero &&
-               GetForegroundWindow()==game.Window && !MenuOpen(receiver.Read()))
+        if(msg.Msg==0x312 && msg.WParam==(IntPtr)ViewHotkeyId) {
+            if(!viewKeyOn || viewConflict || choosingKey || ((msg.LParam.ToInt64()>>16)&0xffff)!=(int)shortcut.Key)return;
+            var active=GetForegroundWindow();
+            if(LargeViewActive(active))SelectView(volume==null);
+            else if(!Visible && overlay.Visible && !menu && game.Window!=IntPtr.Zero &&
+               active==game.Window && !MenuOpen(receiver.Read()))
                 ToggleMini();
             return;
         }
@@ -824,14 +830,14 @@ sealed class Explorer:Form {
         }
         if(volume!=null && volume.Scene.Ready)volume.Invalidate();
         overlay.UpdateView(game.Window,onGame && !menu && !Visible,changed||updateMini || overlay.Scene?.Ready==true);
-        MiniKeyActive(overlay.Visible && onGame && !menu && !Visible && live!=null);
+        ViewKeyActive(LargeViewActive(active) || (overlay.Visible && onGame && !menu && !Visible && live!=null));
         Report(onGame,live);
         updateMini=false;ticks++;
     }
     string previous;
     void Report(bool gameFocused,Pose player) {
         string identity=player==null?"offline":player.Save.slot==null?"legacy":player.Save.slot<0?"unknown":"known";
-        string state=$"connected={player!=null} gameFocus={gameFocused} paused={player?.Menu==true} mini={overlay.Visible} map={Visible} keyConflict={anyFailed} miniKeyConflict={miniConflict} lootSync={session.State.Connected} slot={identity} save={session.Issue} bound={session.State.Disk!=null} mapLimits={world.Limits} dekanima={route.Terrain!=null}";
+        string state=$"connected={player!=null} gameFocus={gameFocused} paused={player?.Menu==true} mini={overlay.Visible} map={Visible} keyConflict={anyFailed} viewKeyConflict={viewConflict} lootSync={session.State.Connected} slot={identity} save={session.Issue} bound={session.State.Disk!=null} mapLimits={world.Limits} dekanima={route.Terrain!=null}";
         if(state==previous && !overlay.TimingsReady)return;
         string timings=overlay.TakeTimings();
         try {
