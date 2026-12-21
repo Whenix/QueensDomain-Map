@@ -199,7 +199,7 @@ sealed class VoxelView:Control {
         string range=only?"本层 ±2.5 m":depth.Automatic?Scene.RoofCut?"通道内 · 已隐藏顶部":"自动跟随":$"{depth.Low} ～ {depth.High} m";
         if(Scene.ShowPassages && Width>=Ui.Px(840)) {
             title.Width-=Ui.Px(208);
-            TextRenderer.DrawText(g,"浅蓝轮廓标出被挡住的路面",Font,new Rectangle(Width-Ui.Px(226),0,Ui.Px(208),Header),
+            TextRenderer.DrawText(g,"浅蓝轮廓标出被挡住的通道",Font,new Rectangle(Width-Ui.Px(226),0,Ui.Px(208),Header),
                 passages.ForeColor,TextFormatFlags.Right|TextFormatFlags.VerticalCenter);
         }
         if(title.Width>Ui.Px(55))TextRenderer.DrawText(g,$"3D 地图  ·  {(Scene.Hardware?"GPU":"CPU")}    /    {area}      {(art.Live?"脚下":"上次位置")} {player.Z:F1} m     {range}{status}",

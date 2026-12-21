@@ -37,7 +37,7 @@ sealed class Terrain3D:IDisposable {
     public void Dispose(){reader.Cancelled=true;gpu?.Dispose();gpu=null;}
     readonly CollisionIndex.Reader reader=new CollisionIndex.Reader();
     readonly List<(Face face,Surface type)> lakes=new List<(Face,Surface)>();
-    readonly List<(Face face,bool local)> roads=new List<(Face,bool)>();
+    readonly List<(Face face,bool local,bool passage)> roads=new List<(Face,bool,bool)>();
     (World world,(int,int,int,int) cells,float z,float low,float high,FloorSection floor) roadRange;
     (WaterMap water,V center,int radius,float low,float high) waterRange;
     Geometry faces,spare;
@@ -75,6 +75,7 @@ sealed class Terrain3D:IDisposable {
                 spare=Reuse(faces,requestedRadius);
                 (faces,coverage)=pending.Result;
                 gpu?.InvalidateMesh();
+                roadRange=default;
                 coverageMask=null;
                 roofAt=null;
                 loadedLow=requestedLow;loadedHigh=requestedHigh;
@@ -104,7 +105,11 @@ sealed class Terrain3D:IDisposable {
         int limit=FaceLimit;
         bool automatic=requestedAuto=Range.Automatic;
         pending=Task.Run(()=>{
-            try {return reader.Read(index,point,radius,low,high,limit,active,buffer,automatic);}
+            try {
+                var mesh=reader.Read(index,point,radius,low,high,limit,active,buffer,automatic);
+                reader.FindPassages(route.World,mesh.faces,point,mesh.radius);
+                return mesh;
+            }
             catch(Exception e) when(e is IOException || e is InvalidDataException || e is UnauthorizedAccessException) {
                 return (new Geometry(),radius);
             }
@@ -189,6 +194,15 @@ sealed class Terrain3D:IDisposable {
         if(!LocalRange && Floors.IsUnderground(point.Z))return false;
         return section.At(point.X,point.Y)<=point.Z+Floors.Headroom;
     }
+    // At a grazing angle a distant tunnel can project onto an unrelated building.
+    // Keep the player's nearby approaches visible even through a higher storey.
+    bool PassageInReach(float x,float y,float z,float gap) {
+        const float reach=20;
+        if(gap<=1.2f)return false;
+        if(gap*-down.Z<=reach*rise)return true;
+        float dx=(x-actor.X)/scale,dy=((y-actor.Y)/scale-down.Z*(z-actor.Z))/rise;
+        return dx*dx+dy*dy<=reach*reach;
+    }
     // Use the displayed depth to choose a storey, then intersect the click ray
     // with the walkable face. Its height can differ from the collision mesh.
     public V? Pick(Route route,Point pixel) {
@@ -214,7 +228,7 @@ sealed class Terrain3D:IDisposable {
         V? visible=null,hidden=null;
         bool ambiguous=false;
         float best=float.MaxValue;
-        void Test(Face face,bool metal=false) {
+        void Test(Face face,bool covered=false,bool metal=false) {
             var corners=face.Corners;
             V a=Project(corners[0]),b=Project(corners[1]);
             for(int k=2;k<corners.Length;k++) {
@@ -223,7 +237,7 @@ sealed class Terrain3D:IDisposable {
                 if(z<bottom || z>top)continue;
                 float gap=Math.Abs(z-surface);
                 bool front=solid && gap<best && gap<=WaterMap.PavingDepth && (!wall || face.Material==Surface.Metal);
-                bool through=!metal && passage && gap>1.2f && Math.Abs(z)<=Floors.Headroom &&
+                bool through=covered && passage && Math.Abs(z)<=Floors.Headroom && PassageInReach(cursor.X,cursor.Y,z,surface-z) &&
                     (Math.Abs(z)<=6?2:1)==passages[i];
                 if(!front && !through)continue;
                 var point=At(z);
@@ -239,11 +253,11 @@ sealed class Terrain3D:IDisposable {
                 }
             }
         }
-        foreach(var road in roads)Test(road.face);
+        foreach(var road in roads)Test(road.face,road.passage);
         if(current!=null && current.Intersects(center,Radius,Radius))foreach(var face in current.Tops)Test(face);
         if(!visible.HasValue && solid) {
             var p=At(surface);
-            foreach(var face in route.World.NearMetal(p.X,p.Y,5,5))Test(face,true);
+            foreach(var face in route.World.NearMetal(p.X,p.Y,5,5))Test(face,metal:true);
         }
         return visible??(ambiguous?null:hidden);
     }
@@ -334,7 +348,7 @@ sealed class Terrain3D:IDisposable {
         bool solid=uncut && shallow==0 && Inside(a) && Inside(b) && Inside(c);
         Raster(Project(a),Project(b),Project(c),normal,material,solid,false,shallow,ocean);
     }
-    void Raster(V a,V b,V c,V normal,Surface material,bool solid,bool walk,float shallow=0,WaterMap ocean=null,bool local=false) {
+    void Raster(V a,V b,V c,V normal,Surface material,bool solid,bool walk,float shallow=0,WaterMap ocean=null,bool local=false,bool passage=false) {
         if((a.X<0 && b.X<0 && c.X<0) || (a.X>=width && b.X>=width && c.X>=width))return;
         if((a.Y<0 && b.Y<0 && c.Y<0) || (a.Y>=height && b.Y>=height && c.Y>=height))return;
         if(a.Y>b.Y)(a,b)=(b,a);
@@ -391,8 +405,7 @@ sealed class Terrain3D:IDisposable {
                         HasTerrain=true;
                         if(ShowPassages)passages[i]=0;
                     }
-                    else if(ShowPassages && Math.Abs(z)<=Floors.Headroom &&
-                        (section==null?Math.Abs(depth[i]-h):depth[i]-h)>1.2f) {
+                    else if(passage && Math.Abs(z)<=Floors.Headroom && PassageInReach(x,y,z,depth[i]-h)) {
                         float across=(x-dx)*unit,along=((y-dy)*unit-down.Z*z)/rise;
                         if(across*across+along*along<=Radius*Radius)
                             passages[i]=Math.Abs(z)<=6?(byte)2:Math.Max(passages[i],(byte)1);
@@ -445,13 +458,13 @@ sealed class Terrain3D:IDisposable {
         }
     }
     void Highlight(Route route) {
-        void Floor(Face f,bool local) {
+        void Floor(Face f,bool local,bool passage=false) {
             var p=f.Corners;
             V a=Project(p[0]),b=Project(p[1]);
             for(int k=2;k<p.Length;k++) {
                 var c=Project(p[k]);
                 if(!(a.Z<bottom && b.Z<bottom && c.Z<bottom || a.Z>top && b.Z>top && c.Z>top))
-                    Raster(a,b,c,V.UnitZ,f.Material,false,true,local:local);
+                    Raster(a,b,c,V.UnitZ,f.Material,false,true,local:local,passage:passage);
                 b=c;
             }
         }
@@ -466,12 +479,12 @@ sealed class Terrain3D:IDisposable {
                     float z=v.Z-center.Z;
                     if(z>=bottom)below=false;
                     if(z<=top)above=false;
-                    if(!below && !above){roads.Add((f,section!=null && section.Contains(f)));break;}
+                    if(!below && !above){roads.Add((f,section!=null && section.Contains(f),faces.Passages.Contains(f)));break;}
                 }
             }
             roadRange=range;
         }
-        foreach(var road in roads)Floor(road.face,road.local);
+        foreach(var road in roads)Floor(road.face,road.local,ShowPassages && road.passage);
         if(current!=null && current.Intersects(center,Radius,Radius))foreach(var f in current.Tops)Floor(f,false);
     }
     int PassageSpan=>Math.Max(1,(int)(scale*.45f));

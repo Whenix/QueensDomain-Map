@@ -36,11 +36,16 @@ sealed class CollisionIndex {
     public sealed class Geometry {
         public Triangle[] Data=Array.Empty<Triangle>();
         public int Count;
+        public readonly HashSet<Face> Passages=new HashSet<Face>();
     }
     // One reader per 3D view. Only its background worker accesses the scratch buffers.
     public sealed class Reader {
         byte[] data;
         V[] points;
+        int[] cells=Array.Empty<int>();
+        readonly List<(int index,int next)> links=new List<(int,int)>();
+        readonly HashSet<int> covered=new HashSet<int>();
+        readonly Queue<int> entrances=new Queue<int>();
         // Only one worker owns these arrays. The UI resets this after joining it.
         public volatile bool Cancelled;
         public const int Padding=12;
@@ -58,6 +63,7 @@ sealed class CollisionIndex {
             }
             var faces=reuse??new Geometry();
             faces.Count=0;
+            faces.Passages.Clear();
             bool inside=false;
             bool Distant(V a,V b,V c)=>Outside(V.Min(a,V.Min(b,c)),V.Max(a,V.Max(b,c)));
             void Add(V a,V b,V c,Surface type) {
@@ -125,6 +131,62 @@ sealed class CollisionIndex {
                 }
             }
             return (faces,radius);
+        }
+
+        // A foreground wall can hide an open courtyard at a low camera angle.
+        // Check for an actual ceiling over the road, independent of the camera.
+        public void FindPassages(World world,Geometry mesh,V center,int radius) {
+            if(Cancelled || mesh.Count==0)return;
+            const float clearance=1.65f,ceiling=20; // The vault at the camp entrance rises to 18.3 m.
+            const float reach=Floors.Headroom+Padding;
+            var ground=world.Ground;
+            covered.Clear();
+            // Bin nearby road centres into two-metre cells once per mesh. The world's
+            // ten-metre tiles include every storey and are costly to rescan for each triangle.
+            int r=radius+Padding,size=r+1;
+            int X(float x)=>(int)((x-center.X+r)*.5f);
+            int Y(float y)=>(int)((y-center.Y+r)*.5f);
+            if(cells.Length<size*size)cells=new int[size*size];
+            else Array.Clear(cells,0,size*size);
+            links.Clear();
+            foreach(int k in world.Near(center.X,center.Y,r,r)) {
+                var p=ground[k].Center;
+                if(Math.Abs(p.Z-center.Z)>reach || Math.Abs(p.X-center.X)>r || Math.Abs(p.Y-center.Y)>r)continue;
+                int cell=Y(p.Y)*size+X(p.X);
+                links.Add((k,cells[cell]));cells[cell]=links.Count;
+            }
+            for(int i=0;i<mesh.Count;i++) {
+                if(Cancelled)return;
+                ref var t=ref mesh.Data[i];
+                if(t.Normal.Z>-.2f)continue;
+                var lo=V.Min(t.A,V.Min(t.B,t.C));var hi=V.Max(t.A,V.Max(t.B,t.C));
+                if(hi.Z<center.Z-reach+clearance || lo.Z>center.Z+reach+ceiling)continue;
+                int x0=Math.Max(0,X(lo.X)),x1=Math.Min(size-1,X(hi.X));
+                int y0=Math.Max(0,Y(lo.Y)),y1=Math.Min(size-1,Y(hi.Y));
+                for(int y=y0;y<=y1;y++)for(int x=x0;x<=x1;x++)
+                for(int n=cells[y*size+x];n!=0;) {
+                    var (k,next)=links[n-1];n=next;
+                    var p=ground[k].Center;
+                    if(p.X<lo.X || p.X>hi.X || p.Y<lo.Y || p.Y>hi.Y || p.Z+clearance>hi.Z || p.Z+ceiling<lo.Z)continue;
+                    float gap=WaterMap.Height(p,t.A,t.B,t.C)-p.Z;
+                    if(gap>=clearance && gap<=ceiling)covered.Add(k);
+                }
+            }
+
+            // An isolated ring of platforms can have a hole in its roof.
+            // Start at approaches with two adjoining open faces, then follow the covered road.
+            bool Entrance(Face face) {
+                foreach(var edge in face.Next)if(!covered.Contains(edge.index))
+                    foreach(var next in ground[edge.index].Next)if(!covered.Contains(next.index))return true;
+                return false;
+            }
+            void Add(int k) {
+                if(mesh.Passages.Add(ground[k]))entrances.Enqueue(k);
+            }
+            foreach(int k in covered)if(Entrance(ground[k]))Add(k);
+            while(entrances.Count>0)
+                foreach(var edge in ground[entrances.Dequeue()].Next)
+                    if(covered.Contains(edge.index))Add(edge.index);
         }
     }
     public struct Triangle {
