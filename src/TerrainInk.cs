@@ -99,7 +99,8 @@ sealed class TerrainInk : IDisposable {
     bool only;
     // Each strip owns its ink. The camera and depth settings stay fixed until Paint.
     public void Begin(MapArt art,float scale,int top,int shadeLimit) {
-        width=0;
+        // A failed strip can exit before Paint resets its vertex and index counts.
+        width=n=m=0;
         origin=art.Center;zoom=art.Scale;
         halfWidth=art.Size.Width*.5f;halfHeight=art.Size.Height*.5f;
         focus=art.FocusZ;only=art.LimitToFloor;

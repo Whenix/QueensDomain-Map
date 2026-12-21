@@ -147,8 +147,28 @@ sealed class Canvas:Control {
         if(WholeMap && Width>0 && Height>0)FitWorld();
         else if(Overview && Width>0 && Height>0)ShowFloor();
     }
+    int paintFailures;
+    public bool DrawFailed=>paintFailures>=2;
     protected override void OnPaint(PaintEventArgs e) {
-        if(Art.Player!=null && ClientSize.Width>0 && ClientSize.Height>0)Art.Draw(e.Graphics,ClientSize);
+        if(Art.Player==null || ClientSize.Width<=0 || ClientSize.Height<=0)return;
+        try {
+            Art.Draw(e.Graphics,ClientSize,cache:paintFailures==0);
+            paintFailures=0;
+        } catch(Exception error) {
+            // WinForms stops painting a control after an exception escapes OnPaint.
+            // Retry once on a fresh Graphics without the bitmap cache or worker strips.
+            Art.DiscardFrame();
+            if(DrawFailed)return;
+            paintFailures++;
+            try {
+                var file=new FileInfo(Path.Combine(Art.Trail.DirectoryPath,"render-error.log"));
+                using(var log=new StreamWriter(file.FullName,file.Exists && file.Length<65536)) {
+                    log.WriteLine($"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} 2D {Width}x{Height} zoom={Art.Zoom} attempt={paintFailures}");
+                    log.WriteLine(error);
+                }
+            } catch(IOException){}catch(UnauthorizedAccessException){}
+            if(!DrawFailed)Invalidate();
+        }
     }
     public void Recenter(V position,float zoom,bool track) {
         Art.PassagePreview=null;
@@ -261,7 +281,7 @@ sealed class Canvas:Control {
         var point=Ui.Units(e.Location);
         if(Art.Depth.Dragging) {Art.Depth.Move(point.Y);Art.Depth.End();Invalidate();}
         Capture=false;held=false;Cursor=Cursors.Cross;
-        if(moved || Art.Player==null || Art.Depth.Bounds.Contains(point))return;
+        if(moved || paintFailures!=0 || Art.Player==null || Art.Depth.Bounds.Contains(point))return;
         if(e.Button==MouseButtons.Right) Art.Route.Set(null);
         else if(e.Button==MouseButtons.Left) {
             if(ModifierKeys==Keys.Shift && Art.Hit(e.Location) is Landmark mark && mark.Kind==Kind.Passage) {
@@ -705,6 +725,7 @@ sealed class Explorer:Form {
             status.Text=session.Warning??"左键平移    右键旋转    滚轮缩放    Shift + 滚轮调整上限    Esc 收起";
             return;
         }
+        if(map.DrawFailed){status.Text="2D 绘制失败，请尝试缩放或切换视图。详情见 render-error.log。";return;}
         status.Text=keyHint??hover??session.Warning??preferenceWarning??(viewConflict?"地图切换键被占用，请在左侧重新设置。":route.Goal.HasValue?route.Status:alternateMapKey?"M 被占用，请用 Alt + M 展开或收起地图。":anyFailed?"部分快捷键被占用，可使用侧栏按钮":
              world.Limits==MapLimit.None?"":"部分游戏资源无法读取，已保留可用图层。详情见 status.log。");
     }

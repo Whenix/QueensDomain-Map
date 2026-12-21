@@ -80,12 +80,11 @@ sealed class MapArt : IDisposable {
     readonly HashSet<string> areas=new HashSet<string>();
     readonly PointF[] stroke=new PointF[256];
     readonly List<PointF> simplified=new List<PointF>(256);
-    sealed class Band : IDisposable {
+    sealed class Band {
         public readonly TerrainInk Ink=new TerrainInk();
         public readonly List<(Face face,Surface paint)>[] Layers=Enumerable.Range(0,TerrainInk.Steps+1).Select(i=>new List<(Face,Surface)>()).ToArray();
         public readonly PointF[][] Shapes=Enumerable.Range(0,7).Select(n=>new PointF[n]).ToArray();
         public Bitmap Image;
-        public void Dispose(){Image?.Dispose();Image=null;Ink.Dispose();}
     }
     readonly Band[] bands;
     readonly int[] cuts;
@@ -100,10 +99,16 @@ sealed class MapArt : IDisposable {
     float lastFloor,lastScale,lastUi,lastLower,lastUpper;
     bool lastMode,lastWorld,wholeTrail;
     Dekanima lastTerrain;
-    public void Dispose(){
+    public void DiscardFrame() {
+        Hits.Clear();
         backdrop?.Dispose();trailLayer?.Dispose();backdrop=trailLayer=null;cachedCount=0;
+        wholeTrail=false;
+        foreach(var band in bands){band.Image?.Dispose();band.Image=null;}
+    }
+    public void Dispose(){
+        DiscardFrame();
         miniTrail?.Dispose();miniTrail=null;
-        foreach(var band in bands)band.Dispose();
+        foreach(var band in bands)band.Ink.Dispose();
     }
     public MapArt(World w,Trail trail,Route route,bool mini,MapViewState view=null) {
         World=w;Trail=trail;Route=route;Mini=mini;
@@ -744,7 +749,7 @@ sealed class MapArt : IDisposable {
             Text(g,area,c,y,White,Bold,measured:size);
         }
     }
-    public void Draw(Graphics g,Size size) {
+    public void Draw(Graphics g,Size size,bool cache=true) {
         TilesPainted=0;
         Size=size;int start=0;
         if(Mini)miniLow=Route.WaterBelow(new V(Player.Point.X,Player.Point.Y,FloorZ));
@@ -757,7 +762,7 @@ sealed class MapArt : IDisposable {
             // WinForms double buffering can report IsIdentity=false for an identity matrix.
             var m=transform.Elements;
             float factor=Mini?2:1;
-            if(m[0]==factor && m[3]==factor && m[1]==0 && m[2]==0 && m[4]==0 && m[5]==0)start=CachedGround(g,dense);
+            if(cache && m[0]==factor && m[3]==factor && m[1]==0 && m[2]==0 && m[4]==0 && m[5]==0)start=CachedGround(g,dense);
             else Ground(g,bands[0],0,0,Size.Height);
         }
         g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
