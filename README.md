@@ -8,12 +8,12 @@
 
 | 下载 | 适合谁 |
 | --- | --- |
-| **[全整合版 1.5.0](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.5.0/QueensMap-1.5.0.zip)**（约 149 MB） | 第一次安装，或不确定电脑上有没有装过运行库的玩家 |
-| **[仅插件版 1.5.0](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.5.0/QueensMap-1.5.0-Plugin.zip)**（约 143 KB） | 已装好 UE4SS 和运行库，或想给旧版补上更新工具的玩家 |
+| **[全整合版 1.6.0](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.6.0/QueensMap-1.6.0.zip)**（约 149 MB） | 第一次安装，或不确定电脑上有没有装过运行库的玩家 |
+| **[仅插件版 1.6.0](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.6.0/QueensMap-1.6.0-Plugin.zip)**（约 155 KB） | 已装好 UE4SS 和运行库，或想给旧版补上更新工具的玩家 |
 
 两个安装包都带有 **一键安装.cmd** 和 **一键更新.cmd**，选一个下载即可。
 
-[安装和操作](使用说明.md)　·　[一键更新](#一键更新)　·　[技术架构](#技术架构)　·　[从源码构建](构建.md)
+[更新日志](更新日志.md)　·　[安装和操作](使用说明.md)　·　[一键更新](#一键更新)　·　[技术架构](#技术架构)　·　[从源码构建](构建.md)
 
 ![右上角小地图，金色箭头指示角色朝向](小地图预览.png)
 
