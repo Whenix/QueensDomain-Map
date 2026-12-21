@@ -5,6 +5,9 @@ using System.Threading.Tasks;
 
 namespace QueensMap {
 using V=Vector3;
+using Candidate=(float priority,int node,float cost);
+using Visit=(float cost,int parent,Vector3 mid,bool seen);
+using FaceBounds=(int index,Vector3 low,Vector3 high);
 class Route {
     public readonly World World;
     public List<V> Path=new List<V>();
@@ -13,8 +16,12 @@ class Route {
     public V? PartialStart {get;private set;}
     public string Status="";
     int end;
-    Dictionary<int,(float cost,int parent,V mid)> reachable;
-    readonly List<(int index,V low,V high)> bounds=new List<(int,V,V)>();
+    Visit[] visits=Array.Empty<Visit>();
+    readonly List<int> reached=new List<int>();
+    Candidate[] frontier=new Candidate[64];
+    bool exhausted;
+    readonly List<FaceBounds> bounds=new List<FaceBounds>(),nearby=new List<FaceBounds>();
+    V anchor;
     V? lastFrom;
     V? lastWaterPoint;
     float lastWaterLevel;
@@ -106,7 +113,7 @@ class Route {
     }
     public void Set(V? goal) {
         Goal=goal;Path.Clear();pathFaces.Clear();lastFrom=null;Status="";
-        PartialStart=null;reachable=null;bounds.Clear();
+        PartialStart=null;exhausted=false;bounds.Clear();nearby.Clear();
         patch=null;
         pending=goal.HasValue?Terrain?.Navigation.Value:null;
         end=goal.HasValue?Nearest(goal.Value):-1;
@@ -131,10 +138,8 @@ class Route {
         int advance=pathFaces.IndexOf(start);
         if(advance<0) {
             var graph=patch?.Faces??World.Ground;
-            var visits=reachable??Search(graph,start,from);
-            if(!visits.ContainsKey(start)) {
-                // An exhausted reverse search gives the entire goal-side shortest-path tree.
-                reachable=visits;
+            if(!exhausted)Search(graph,start,from);
+            if(start<0 || !visits[start].seen) {
                 (start,var point)=ClosestStart(graph,from);
                 PartialStart=point;
                 advance=pathFaces.IndexOf(start);
@@ -164,47 +169,99 @@ class Route {
             ?$"未连通 · 到起点的直线距离 {V.Distance(from,Path[0]):F0} 米 · 沿金线约 {length:F0} 米"
             :$"路线约 {length:F0} 米";
     }
-    Dictionary<int,(float cost,int parent,V mid)> Search(IReadOnlyList<Face> graph,int start,V from) {
+    void Search(IReadOnlyList<Face> graph,int start,V from) {
+        // Keep the min-heap between clicks. .NET Framework has no PriorityQueue.
+        int count=0;
+        static bool Before(Candidate a,Candidate b)=>a.priority!=b.priority?a.priority<b.priority:
+            a.node!=b.node?a.node<b.node:a.cost<b.cost;
+        void Push(Candidate item) {
+            if(count==frontier.Length)Array.Resize(ref frontier,2*count);
+            int i=count++;
+            while(i>0) {
+                int parent=(i-1)/2;
+                if(!Before(item,frontier[parent]))break;
+                frontier[i]=frontier[parent];i=parent;
+            }
+            frontier[i]=item;
+        }
+        Candidate Pop() {
+            var first=frontier[0];
+            var last=frontier[--count];
+            int i=0;
+            while(2*i+1<count) {
+                int child=2*i+1;
+                if(child+1<count && Before(frontier[child+1],frontier[child]))child++;
+                if(!Before(frontier[child],last))break;
+                frontier[i]=frontier[child];i=child;
+            }
+            frontier[i]=last;
+            return first;
+        }
         // Navigation portals are bidirectional. Search from the goal so a gap keeps the useful side.
         var target=start>=0?graph[start].Center:from;
-        var frontier=new SortedSet<(float priority,int node,float cost)>();
-        var visits=new Dictionary<int,(float cost,int parent,V mid)>{{end,(0,-1,V.Zero)}};
-        frontier.Add((0,end,0));
-        while(frontier.Count>0) {
-            var entry=frontier.Min;frontier.Remove(entry);int i=entry.node;
+        if(visits.Length<graph.Count)visits=new Visit[graph.Count];
+        else foreach(int i in reached)visits[i].seen=false;
+        reached.Clear();
+        reached.Add(end);visits[end]=(0,-1,V.Zero,true);
+        Push((0,end,0));
+        while(count>0) {
+            var entry=Pop();int i=entry.node;
             if(entry.cost>visits[i].cost)continue;
-            if(i==start)break;
+            if(i==start)return;
             var f=graph[i];
             foreach(var edge in f.Next) {
                 V next=graph[edge.index].Center;
                 float price=entry.cost+V.Distance(f.Center,edge.through)+V.Distance(edge.through,next);
-                if(visits.TryGetValue(edge.index,out var known) && known.cost<=price)continue;
-                visits[edge.index]=(price,i,edge.through);
-                frontier.Add((price+V.Distance(next,target),edge.index,price));
+                ref var known=ref visits[edge.index];
+                if(known.seen && known.cost<=price)continue;
+                if(!known.seen)reached.Add(edge.index);
+                known=(price,i,edge.through,true);
+                Push((price+V.Distance(next,target),edge.index,price));
             }
         }
-        return visits;
+        // Only an exhausted search has a complete shortest-path tree for this goal.
+        exhausted=true;
     }
     (int index,V point) ClosestStart(IReadOnlyList<Face> graph,V from) {
+        const float radius=4;
         // Cache bounds once per goal. Only project onto faces that can improve the current best.
-        if(bounds.Count==0)foreach(int i in reachable.Keys) {
+        if(bounds.Count==0)foreach(int i in reached) {
             var face=graph[i];
             V low=face.Center,high=low;
             if(face.Corners!=null)foreach(var p in face.Corners){low=V.Min(low,p);high=V.Max(high,p);}
             bounds.Add((i,low,high));
         }
-        int best=end;
-        V point=graph[end].Center;
+        int best=pathFaces.Count>0?pathFaces[0]:end;
+        V point=graph[best].Center;
         float distance=V.DistanceSquared(point,from);
-        foreach(var (i,low,high) in bounds) {
-            var nearest=V.Max(low,V.Min(high,from));
-            if(V.DistanceSquared(nearest,from)>=distance)continue;
+        // The previous start face gives an upper bound. Over r metres the winner and
+        // a competitor can each change distance by at most r. Skip this on first click.
+        if(pathFaces.Count>0 && (nearby.Count==0 || V.DistanceSquared(anchor,from)>radius*radius)) {
+            float limit=(float)Math.Sqrt(distance)+2*radius;
+            nearby.Clear();anchor=from;
+            foreach(var box in bounds)
+                if(V.DistanceSquared(from,V.Max(box.low,V.Min(box.high,from)))<=limit*limit)nearby.Add(box);
+        }
+        foreach(var (i,low,high) in nearby.Count==0?bounds:nearby) {
+            if(V.DistanceSquared(from,V.Max(low,V.Min(high,from)))>distance)continue;
             var face=graph[i];
             var p=face.Corners==null?face.Center:ClosestPoint(face,from);
             float d=V.DistanceSquared(p,from);
-            if(d<distance){best=i;point=p;distance=d;}
+            if(d<distance || (d==distance && i!=best && Length(i,p)<Length(best,point))) {
+                best=i;point=p;distance=d;
+            }
         }
         return (best,point);
+    }
+    // Adjacent faces can share the closest corner but offer different routes to the goal.
+    float Length(int i,V p) {
+        float length=0;
+        while(i!=end) {
+            var step=visits[i];
+            length+=V.Distance(p,step.mid);
+            p=step.mid;i=step.parent;
+        }
+        return length+V.Distance(p,Goal.Value);
     }
     static V ClosestPoint(Face face,V p) {
         V c=face.Center,closest=c;
