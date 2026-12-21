@@ -584,7 +584,25 @@ sealed class MapArt : IDisposable {
             else RecentTrail(g,Environment.TickCount,scene);
             Marks(g,scene,player);
             scene.DrawRoute(g,Route,player,Mini);
+            DrawPartialStart(g,scene);
         } finally {if(!Mini)Size=flatSize;}
+    }
+    void DrawPartialStart(Graphics g,Terrain3D scene=null) {
+        if(!(Route.PartialStart is V start))return;
+        if(scene==null?!VisibleAt(start):!scene.Visible(start))return;
+        var p=scene==null?Screen(start):scene.Screen(start);
+        if(!Inside(p,6))return;
+        float r=Mini?4:6;
+        using(var fill=new SolidBrush(Ink))
+        using(var pen=new Pen(Gold,2)) {
+            g.FillRectangle(fill,p.X-r-2,p.Y-r-2,2*r+4,2*r+4);
+            g.DrawRectangle(pen,p.X-r,p.Y-r,2*r,2*r);
+        }
+        if(!Mini) {
+            float dz=start.Z-Stack.Height;
+            var height=Math.Abs(dz)>Floors.SameFloor?$" {(dz>0?"↑":"↓")}{Math.Abs(dz):F0}m":"";
+            PlaceLabel(g,p,"路线起点"+height,Gold);
+        }
     }
     void Marks(Graphics g,Terrain3D scene=null,V feet=default) {
         const float MiniLootHeightLimit=100;
@@ -755,6 +773,7 @@ sealed class MapArt : IDisposable {
             g.SmoothingMode=SmoothingMode.AntiAlias;
         }else RecentTrail(g,Environment.TickCount);
         Lines(g,Route.Path,true);Marks(g);
+        DrawPartialStart(g);
         if(Route.Goal.HasValue && VisibleAt(Route.Goal.Value)) {
             var target=Screen(Route.Goal.Value);
             float cx=size.Width*.5f,cy=size.Height*.5f,dx=target.X-cx,dy=target.Y-cy;

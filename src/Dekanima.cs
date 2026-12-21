@@ -51,8 +51,6 @@ sealed class Dekanima {
         const float Radius=.36f, Height=1.8f, Step=.45f;
         public readonly List<Face> Faces;
         readonly Dictionary<(int,int),List<int>> nodes=new Dictionary<(int,int),List<int>>();
-        readonly int[] component;
-        public bool Separated(int a,int b)=>component[a]!=component[b];
         static int Grid(float v)=>(int)Math.Round(v/Cell);
         sealed class Column {
             public readonly List<(float low,float high)> Spans=new List<(float,float)>();
@@ -182,22 +180,11 @@ sealed class Dekanima {
             // Copy the boundary only. Loading an earlier save must restore the original graph intact.
             foreach(int i in replaced)foreach(var (j,mid) in ground[i].Next) {
                 if(Faces[j]==null)continue;
-                if(Faces[j]==ground[j])Faces[j]=new Face{Center=ground[j].Center,
+                if(Faces[j]==ground[j])Faces[j]=new Face{Center=ground[j].Center,Corners=ground[j].Corners,
                     Next=ground[j].Next.FindAll(e=>Faces[e.index]!=null)};
                 if(columns.TryGetValue((Grid(mid.X),Grid(mid.Y)),out var col) && col.Blocked(mid.Z))continue;
                 int k=Nearest(mid,-1,Step);
                 if(k>=0)Join(j,k,mid);
-            }
-            // Reject disconnected goals without exhausting the grid on every half-metre step.
-            component=new int[Faces.Count];
-            var queue=new Queue<int>();
-            for(int i=original;i<Faces.Count;i++) {
-                if(component[i]!=0)continue;
-                component[i]=i+1;queue.Enqueue(i);
-                while(queue.Count!=0)foreach(var edge in Faces[queue.Dequeue()].Next) {
-                    if(component[edge.index]!=0)continue;
-                    component[edge.index]=i+1;queue.Enqueue(edge.index);
-                }
             }
         }
         public int Nearest(V p,int fallback,float height=.85f) {

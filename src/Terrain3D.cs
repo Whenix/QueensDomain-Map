@@ -193,14 +193,14 @@ sealed class Terrain3D:IDisposable {
     }
     public void DrawRoute(Graphics g,Route route,V player,bool mini) {
         var path=route.Path;
-        if(!route.Goal.HasValue || path.Count<2)return;
+        if(!route.Goal.HasValue)return;
         using(var edge=new Pen(MapArt.Ink,mini?5:7){LineJoin=LineJoin.Round})
         using(var line=new Pen(Color.FromArgb(255,202,77),mini?2.5f:3.5f){LineJoin=LineJoin.Round})
         using(var visible=new GraphicsPath())
         using(var hidden=new GraphicsPath()) {
             GraphicsPath last=null;
             for(int i=1;i<path.Count;i++) {
-                V a=i==1?player:path[i-1],b=path[i];
+                V a=i==1 && !route.PartialStart.HasValue?player:path[i-1],b=path[i];
                 V source=a;
                 if(!Clip(ref a,ref b)){last=null;continue;}
                 if(a!=source)last=null;
