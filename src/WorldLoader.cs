@@ -14,6 +14,7 @@ sealed partial class WorldLoader {
     public readonly Dictionary<string,Landmark> Locations = new Dictionary<string,Landmark>();
     public readonly Dictionary<(int,int),List<(V point,string area)>> Areas=new Dictionary<(int,int),List<(V,string)>>();
     const string Content="QueensDomain/Content/", Maps=Content+"RuinsLevel/Maps/";
+    const string DekanimaLevel="760_Dekanima";
     static int I(byte[] a,int p)=>GamePak.I(a,p);
     static float F(byte[] a,int p)=>GamePak.F(a,p);
     public MapLimit Limits {get;private set;}
@@ -48,21 +49,25 @@ sealed partial class WorldLoader {
         Marks=Marks.OrderBy(m=>m.Kind).ToList();
     }
     Dictionary<string,V> ReadZones(IGameAssets pak,Dictionary<string,string> names,byte[] scratch) {
-        var items=pak.Paths.Where(k=>k.StartsWith(Content+"Items/",StringComparison.Ordinal) && k.EndsWith(".uasset",StringComparison.Ordinal))
-            .ToLookup(k=>Path.GetFileNameWithoutExtension(k)+"_C",StringComparer.OrdinalIgnoreCase);
-        var pickups=new Dictionary<string,(string title,ItemGroup group)>();
-        (string title,ItemGroup group) Pickup(string type) {
-            if(pickups.TryGetValue(type,out var known))return known;
-            try {return pickups[type]=ReadPickup(type);}
-            catch(Exception e) when(ResourceError(e)) {Limits|=MapLimit.Items;return pickups[type]=default;}
-        }
-        (string title,ItemGroup group) ReadPickup(string type) {
-            string path=items[type].FirstOrDefault();
+        var pickups=new Dictionary<string,(string title,ItemGroup group,string defaultId)>();
+        (string title,ItemGroup group,string defaultId) Pickup(Level zone,int index,string type) {
+            string path=zone.PickupPath(index);
             if(path==null)return default;
+            int change=zone.GrantField(index);
+            if(change<0 && pickups.TryGetValue(path,out var known))return known;
+            try {
+                var grants=new Level(pak,path).Grants(type,out string defaultId);
+                if(change>=0)zone.ApplyGrants(change,grants);
+                var (title,group)=Describe(grants);
+                if(change<0)pickups[path]=(title,group,defaultId);
+                return (title,group,defaultId);
+            } catch(Exception e) when(ResourceError(e)) {Limits|=MapLimit.Items;return default;}
+        }
+        (string title,ItemGroup group) Describe(List<string> grants) {
             var titles=new List<string>();
             var group=ItemGroup.None;
-            foreach(string value in new Level(pak,path).Grants(type)) {
-                if(!value.StartsWith("/Game/Items/",StringComparison.Ordinal) || value=="/Game/Items/Treasure/Coins/Coin.Coin")continue;
+            foreach(string value in grants) {
+                if(!value.StartsWith("/Game/",StringComparison.Ordinal) || value=="/Game/Items/Treasure/Coins/Coin.Coin")continue;
                 string info=Content+value.Substring(6).Split('.')[0]+".uasset";
                 if(!pak.Has(info))continue;
                 var item=new Level(pak,info);
@@ -81,23 +86,21 @@ sealed partial class WorldLoader {
             if(!path.StartsWith(Maps,StringComparison.Ordinal) || !path.EndsWith(".umap",StringComparison.Ordinal) || path.Contains("Cutscene"))continue;
             string id=Path.GetFileNameWithoutExtension(path);
             if(id.Length<4 || id[3]!='_' || !int.TryParse(id.Substring(0,3),out int number) || number<50)continue;
-            bool water=number<900,landmarks=number>=100;
+            bool water=number<900;
             Level zone;
             try {zone=new Level(pak,path,scratch:scratch);}
             catch(Exception e) when(ResourceError(e)) {
                 if(water)Limits|=MapLimit.Materials;
-                if(landmarks)Limits|=MapLimit.Landmarks;
+                Limits|=MapLimit.Landmarks;
                 continue;
             }
             if(water) {
-                var streamed=id=="760_Dekanima"?eventMeshes:null;
+                var streamed=id==DekanimaLevel?eventMeshes:null;
                 try {zone.Placements(placements,streamed,terrainOffsets,Collision.Altars);}
                 catch(Exception e) when(ResourceError(e)) {streamed?.Clear();Limits|=MapLimit.Materials;}
             }
-            if(landmarks) {
-                try {ReadLandmarks(zone,id);}
-                catch(Exception e) when(ResourceError(e)) {Limits|=MapLimit.Landmarks;}
-            }
+            try {ReadLandmarks(zone,id);}
+            catch(Exception e) when(ResourceError(e)) {Limits|=MapLimit.Landmarks;}
         }
         foreach(var passage in Marks.OfType<Passage>()) {
             var exit=passage.To;
@@ -133,6 +136,7 @@ sealed partial class WorldLoader {
                 catch(Exception e) when(ResourceError(e)) {Limits|=MapLimit.Landmarks;}
             }
             foreach(var point in zone.Points(Pickup,names,ReadSpirit)) {
+                point.RequiresDekanima=point.IsLoot && id==DekanimaLevel;
                 if(point.Kind==Kind.Gate || point.Kind==Kind.Crystal) {
                     Locations[point.Id]=point;
                     var pathName=areas[point.Id].FirstOrDefault();
@@ -278,31 +282,52 @@ sealed partial class WorldLoader {
                 if(Valid(v) && cells.Add(((int)(v.X/4),(int)(v.Y/4),(int)(v.Z/3))))yield return v;
             }
         }
-        string GuidOf(int index) {
+        string GuidOf(int index,string defaultId=null) {
             int p=Field(index,"GUIDs","ArrayProperty");
-            return p>=0 && p<=bodySize-102 && BodyInt(p+16)>=69?BitConverter.ToString(body,p+86,16):null;
+            // An omitted array inherits the blueprint GUID. An explicitly empty one does not.
+            if(p<0)return defaultId;
+            return p<=bodySize-102 && BodyInt(p+16)>=69?BitConverter.ToString(body,p+86,16):null;
         }
-        // UE4 stores the granted item paths on the blueprint default object.
-        // Other references can be icons, display templates or a weaker potion.
-        public IEnumerable<string> Grants(string type) {
-            if(!ids.ContainsKey("ItemsToGrant"))yield break;
+        // Pickups can also live under Artifacts or NPCs. Follow the class import to its package.
+        public string PickupPath(int index) {
+            if(Ref(index,"ItemPickupAnimationComp")<=0)return null;
+            int type=I(header,Obj(index));
+            if(type>=0)return null;
+            string path=Name(I(header,imports+(-type-1)*28+16));
+            return path.StartsWith("/Game/",StringComparison.Ordinal)?Content+path.Substring(6)+".uasset":null;
+        }
+        public int GrantField(int index)=>Field(index,"ItemsToGrant","MapProperty");
+        public List<string> Grants(string type,out string defaultId) {
+            defaultId=null;
+            var result=new List<string>();
             string target="Default__"+type;
             for(int i=1;i<=count;i++) {
                 if(!string.Equals(Name(i),target,StringComparison.OrdinalIgnoreCase))continue;
-                int p=Field(i,"ItemsToGrant","MapProperty");
-                if(p<0)yield break;
-                int size=BodyInt(p+16);p+=41;
-                if(size<8 || p+(long)size>bodySize)yield break;
-                int end=p+size,removed=BodyInt(p);
-                if(removed<0 || removed>(size-8)/12)yield break;
-                p+=4+12*removed;
-                int entries=BodyInt(p);p+=4;
-                if(entries<1 || entries>(end-p)/16)yield break;
-                for(int j=0;j<entries;j++,p+=16) {
-                    int key=BodyInt(p);
-                    if((uint)key<names.Length && BodyInt(p+8)==0)yield return names[key];
-                }
-                yield break;
+                defaultId=GuidOf(i);
+                int p=GrantField(i);
+                if(p>=0)ApplyGrants(p,result);
+                break;
+            }
+            return result;
+        }
+        // An instance can remove and replace individual entries in the blueprint's item map.
+        public void ApplyGrants(int p,List<string> grants) {
+            int size=BodyInt(p+16);p+=41;
+            if(size<8 || p+(long)size>bodySize)throw new InvalidDataException("物品数据不完整。");
+            int end=p+size,removed=BodyInt(p);p+=4;
+            if(removed<0 || removed>(size-8)/12)throw new InvalidDataException("物品移除记录不完整。");
+            string PathAt(int offset) {
+                int key=BodyInt(offset);
+                if((uint)key>=names.Length || BodyInt(offset+8)!=0)throw new InvalidDataException("物品路径无效。");
+                return names[key];
+            }
+            for(int j=0;j<removed;j++,p+=12)grants.Remove(PathAt(p));
+            int entries=BodyInt(p);p+=4;
+            if(entries<0 || entries>(end-p)/16)throw new InvalidDataException("物品发放记录不完整。");
+            for(int j=0;j<entries;j++,p+=16) {
+                string path=PathAt(p);
+                if(BodyInt(p+12)<=0)grants.Remove(path);
+                else if(!grants.Contains(path))grants.Add(path);
             }
         }
         public ItemGroup Category() {
@@ -321,6 +346,13 @@ sealed partial class WorldLoader {
         bool Flag(int i,string key) {
             int p=Field(i,key,"BoolProperty");
             return p>=0 && body[p+24]!=0;
+        }
+        bool CrouchingHand(int root,int parent) {
+            int pose=Ref(parent,"AnimToPlay");
+            if(pose>=0 || Name(pose)!="Boner_PlacedPose_Terrified_Crouching" ||
+               I(header,imports+(-pose-1)*28+24)!=1)return false;
+            int p=Field(root,"AttachSocketName","NameProperty");
+            return p>=0 && BodyInt(p+16)==8 && ids.TryGetValue("Hand_L",out int hand) && BodyInt(p+25)==hand;
         }
         // Some doors persist the switches instead of the wall. Export order varies by level.
         Dictionary<int,List<string>> WallActivators() {
@@ -352,19 +384,42 @@ sealed partial class WorldLoader {
             }
             return links;
         }
-        public IEnumerable<Landmark> Points(Func<string,(string title,ItemGroup group)> pickup,Dictionary<string,string> translations,Action<int,Npc> readSpirit) {
+        public IEnumerable<Landmark> Points(Func<Level,int,string,(string title,ItemGroup group,string defaultId)> pickup,Dictionary<string,string> translations,Action<int,Npc> readSpirit) {
             var activators=WallActivators();
-            var quests=NpcQuests();
+            var quests=QuestScenes();
             var loose=new Dictionary<int,Landmark>();
+            const string delivery="+ChefCrowDropoffEventComplete",kitchen="+PlayerReachedKitchen";
+            int spectralSword=0,secretSword=0,foodPedestal=0;
             var inside=new HashSet<int>();
+            var triggered=new HashSet<int>();
+            var targets=new HashSet<int>();
             for(int i=1;i<=count;i++) {
                 string type=Name(I(header,Obj(i)));
                 if(!type.EndsWith("_C",StringComparison.Ordinal))continue;
+                // The altars hide their linked pickups and disable collision until forging.
+                if(type=="SpectralSwordAltar_C")spectralSword=Ref(i,"SpectralSword");
+                if(type=="SecretSword_Altar_BP_C")secretSword=Ref(i,"SecretSwordPickup");
+                if(type=="ChefCrowEvent_NPC_C")foodPedestal=Ref(i,"FoodPedestal");
+                bool chest=type.Contains("Chest"),secret=type.EndsWith("SecretWall_C",StringComparison.Ordinal);
+                // Activation links are independent of export order and the container's position.
+                string field=chest?"ActorsToActivateOnOpen":secret?"ActivatableTargets":"ActorsToActivateOnBreak";
+                targets.Clear();
+                int q=Field(i,field,"ArrayProperty");
+                if(q>=0) {
+                    int size=BodyInt(q+16),num=BodyInt(q+33);
+                    if(size<4 || size>bodySize-q-33 || num<0 || num>(size-4)/4)
+                        throw new InvalidDataException("物品触发记录不完整。");
+                    for(int k=0;k<num;k++) {
+                        int linked=BodyInt(q+37+4*k);
+                        if(linked>0 && linked<=count)targets.Add(linked);
+                    }
+                    triggered.UnionWith(targets);
+                }
                 var point=new Landmark();
                 if(type=="Checkpoint_C") {point.Kind=Kind.Crystal;point.Name="晶石碑";}
                 else if(type=="Teleporter_C") {point.Kind=Kind.Gate;point.Name="飞翼祭坛";}
-                else if(type.Contains("Chest")) {point.Kind=Kind.Chest;point.Name="宝箱";}
-                else if(type.EndsWith("SecretWall_C",StringComparison.Ordinal)) {point.Kind=Kind.Secret;point.Name="暗墙";}
+                else if(chest) {point.Kind=Kind.Chest;point.Name="宝箱";}
+                else if(secret) {point.Kind=Kind.Secret;point.Name="暗墙";}
                 else if((type.Contains("Lift") || type.Contains("Elevator")) &&
                     !type.Contains("Lever") && !type.Contains("Switch") && !type.Contains("Broken")) {point.Kind=Kind.Lift;point.Name="升降机";}
                 else if(Name(I(header,Obj(i)+12))=="PersistentLevel") {
@@ -373,7 +428,10 @@ sealed partial class WorldLoader {
                         if(type=="Scientist_Kicked_NPC_C")continue;
                         point=new Npc{Kind=Kind.Npc,Name=Text("name",translations,i)??Text("Name",translations,i)};
                     } else {
-                        point.Kind=Kind.Item;(point.Name,point.Group)=pickup(type);
+                        point.Kind=Kind.Item;
+                        var (title,group,defaultId)=pickup(this,i,type);
+                        if(title==null)continue;
+                        point.Name=title;point.Group=group;point.Id=GuidOf(i,defaultId);
                     }
                     if(point.Name==null)continue;
                 } else continue;
@@ -384,8 +442,19 @@ sealed partial class WorldLoader {
                 point.Point=Project(BodyFloat(p),BodyFloat(p+4),BodyFloat(p+8));
                 int parent=Ref(root,"AttachParent");
                 if(parent!=0) {
-                    // NPC groups in these maps use a single translated scene root.
-                    if(point.Kind!=Kind.Npc || Ref(parent,"AttachParent")!=0 ||
+                    // A quest scene moves its NPCs, drops and chests together.
+                    if(quests.TryGetValue(parent,out var quest) && (point.IsLoot || point is Npc))
+                        (point.QuestId,point.Quest,point.AfterQuest)=quest;
+                    else if(point.Kind==Kind.Item && CrouchingHand(root,parent)) {
+                        // Hand_L in the fixed crouching_0 pose, in cm before the decoy's 1.3 scale.
+                        var hand=new V(-7.63537f,65.81439f,105.81339f);
+                        var rotation=new Quaternion(.32170557f,.36320377f,-.87426255f,-.01592312f);
+                        var local=new V(BodyFloat(p),BodyFloat(p+4),BodyFloat(p+8));
+                        var key=(hand+V.Transform(local,rotation))*1.3f;
+                        point.Point=Project(key.X,key.Y,key.Z);
+                    }
+                    else if(point is not Npc)continue;
+                    if(Ref(parent,"AttachParent")!=0 ||
                        Field(parent,"RelativeRotation","StructProperty")>=0 || Field(parent,"RelativeScale3D","StructProperty")>=0)continue;
                     int offset=Field(parent,"RelativeLocation","StructProperty");
                     if(offset<0 || BodyInt(offset+16)!=12)continue;
@@ -394,47 +463,55 @@ sealed partial class WorldLoader {
                 }
                 if(!Valid(point.Point)) continue;
                 if(point is Npc npc) {
-                    if(quests.TryGetValue(parent,out var quest))
-                        (npc.QuestId,npc.Quest,npc.AfterQuest)=quest;
                     if(type=="ChefCrowEvent_NPC_C") {
-                        npc.Quest="+ChefCrowDropoffEventComplete";
-                        npc.Ends="+PlayerReachedKitchen";
+                        npc.Quest=delivery;
+                        npc.Ends=kitchen;
                     }
                     npc.IsSpirit=type.Contains("Ghost");
                     if(npc.IsSpirit)readSpirit(i,npc);
                     yield return npc;continue;
+                }
+                if(point.Kind==Kind.Item) {
+                    if(type=="Knight_RustySwordPickup_C")point.Ends="+RustySwordKnightGaveSword";
+                    if(point.Id!=null)loose[i]=point;
+                    continue;
                 }
                 if(point.Kind==Kind.Crystal || point.Kind==Kind.Gate) {
                     point.Id=Name(Ref(i,"LocationData")); if (point.Id=="") continue;
                 } else {
                     point.Id=GuidOf(i);
                 }
-                if(point.Kind==Kind.Item){if(point.Id!=null)loose[i]=point;continue;}
                 if(point.IsLoot) {
                     if(point.Kind==Kind.Secret && activators.TryGetValue(i,out var switches)) {
                         int required=Field(i,"ActivationCountRequirement","IntProperty");
                         if(Flag(i,"ActivatableMode") && switches.Count==(required<0?1:BodyInt(required+25)))
                             point.Activators=switches;
                     }
-                    int q=Field(i,point.Kind==Kind.Chest?"ActorsToActivateOnOpen":"ActivatableTargets","ArrayProperty");
-                    if(q>=0) {
-                        int num=BodyInt(q+33);
-                        if(num<0 || num>(BodyInt(q+16)-4)/4)throw new InvalidDataException("暗格记录不完整。");
-                        for(int k=0;k<num;k++) {
-                            int linked=BodyInt(q+37+4*k);
-                            if(linked<=0 || linked>count)continue;
-                            var (title,group)=pickup(Name(I(header,Obj(linked))));
-                            string id=GuidOf(linked);
-                            if(title==null || id==null)continue;
-                            if(point.Contents==null)point.Contents=new List<Landmark>();
-                            point.Contents.Add(new Landmark{Kind=Kind.Item,Name=title,Group=group,Id=id});
-                            inside.Add(linked);
-                        }
+                    foreach(int linked in targets) {
+                        var (title,group,defaultId)=pickup(this,linked,Name(I(header,Obj(linked))));
+                        string id=GuidOf(linked,defaultId);
+                        if(title==null || id==null)continue;
+                        if(point.Contents==null)point.Contents=new List<Landmark>();
+                        point.Contents.Add(new Landmark{Kind=Kind.Item,Name=title,Group=group,Id=id});
+                        inside.Add(linked);
                     }
                 }
                 yield return point;
             }
-            foreach(var entry in loose)if(!inside.Contains(entry.Key))yield return entry.Value;
+            foreach(var entry in loose) {
+                if(inside.Contains(entry.Key))continue;
+                if(!triggered.Contains(entry.Key) && Flag(entry.Key,"RequireActivation"))continue;
+                if(entry.Key==spectralSword) {
+                    entry.Value.Requires="+SpectralSwordForged";
+                    entry.Value.Ends="+SpectralSwordAcquired";
+                } else if(entry.Key==secretSword)entry.Value.Requires="+SecretSwordForged";
+                else if(entry.Key==foodPedestal) {
+                    // Reaching the kitchen first skips the delivery and reveals the same pedestal.
+                    entry.Value.Requires=delivery;
+                    entry.Value.Alternative=kitchen;
+                }
+                yield return entry.Value;
+            }
         }
     }
 

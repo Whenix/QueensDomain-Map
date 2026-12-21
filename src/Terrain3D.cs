@@ -37,8 +37,8 @@ sealed class Terrain3D:IDisposable {
     public void Dispose(){reader.Cancelled=true;gpu?.Dispose();gpu=null;}
     readonly CollisionIndex.Reader reader=new CollisionIndex.Reader();
     readonly List<(Face face,Surface type)> lakes=new List<(Face,Surface)>();
-    readonly List<Face> roads=new List<Face>();
-    (World world,(int,int,int,int) cells,float z,float low,float high) roadRange;
+    readonly List<(Face face,bool local)> roads=new List<(Face,bool)>();
+    (World world,(int,int,int,int) cells,float z,float low,float high,FloorSection floor) roadRange;
     (WaterMap water,V center,int radius,float low,float high) waterRange;
     Geometry faces,spare;
     FloorSection section;
@@ -52,6 +52,7 @@ sealed class Terrain3D:IDisposable {
     public bool Ready=>pending!=null && pending.IsCompleted;
     public bool Loading=>pending!=null;
     public int Count=>faces?.Count??0;
+    public bool HasTerrain {get;private set;}
     bool dirty=true;
     public bool ShowPassages {get;private set;}
     public void TogglePassages() {ShowPassages=!ShowPassages;dirty=true;}
@@ -175,10 +176,23 @@ sealed class Terrain3D:IDisposable {
         V p=point-focus;
         return p.X*p.X+p.Y*p.Y<=Radius*Radius && p.Z>=bottom && p.Z<=top;
     }
+    // Called after Visible. The automatic cut can remove a whole storey even
+    // when its height is inside the camera range. Use the same cut at every yaw.
+    public bool OnVisibleFloor(V point) {
+        if(section==null)return true;
+        if(faces==null)return false;
+        float dz=point.Z-center.Z;
+        if(dz>Floors.Headroom)return false;
+        if(point.Z+WaterMap.Shallow<waterRange.high &&
+            point.Z<waterRange.water.ColumnAt(point,waterRange.low,waterRange.high).bottom)return false;
+        if(dz>=-Floors.Headroom)return true;
+        if(!LocalRange && Floors.IsUnderground(point.Z))return false;
+        return section.At(point.X,point.Y)<=point.Z+Floors.Headroom;
+    }
     // Use the displayed depth to choose a storey, then intersect the click ray
     // with the walkable face. Its height can differ from the collision mesh.
     public V? Pick(Route route,Point pixel) {
-        if(dirty || Count==0 || depth==null || reader.Cancelled || current!=route.Terrain || roadRange.world!=route.World ||
+        if(dirty || !HasTerrain || depth==null || reader.Cancelled || current!=route.Terrain || roadRange.world!=route.World ||
            (uint)pixel.X>=viewport.Width || (uint)pixel.Y>=viewport.Height || width>viewport.Width || rise<=0)return null;
         int x=(int)((pixel.X+.5)*width/viewport.Width),y=(int)((pixel.Y+.5)*height/viewport.Height);
         int i=y*width+x;
@@ -225,7 +239,7 @@ sealed class Terrain3D:IDisposable {
                 }
             }
         }
-        foreach(var face in roads)Test(face);
+        foreach(var road in roads)Test(road.face);
         if(current!=null && current.Intersects(center,Radius,Radius))foreach(var face in current.Tops)Test(face);
         if(!visible.HasValue && solid) {
             var p=At(surface);
@@ -366,13 +380,15 @@ sealed class Terrain3D:IDisposable {
                     int i=row+x;
                     float h=z+bias;
                     if(depth[i]>0 && Math.Abs(depth[i]-h)<.65f)pixels[i]=Mix(pixels[i],color);
-                    else if(local && depth[i]<h-.65f) {
-                        // A one-sided grate or a missing collision mesh can leave
-                        // a visible road without a surface to tint.
+                    else if((local && depth[i]<h-.65f) ||
+                            (section!=null && depth[i]==0 && Math.Abs(z)<=Floors.Headroom)) {
+                        // A separate landing may have no collision mesh at all.
+                        // Only the connected floor can replace an existing surface.
                         float across=(x-dx)*unit,along=((y-dy)*unit-down.Z*z)/rise;
                         if(across*across+along*along>Radius*Radius ||
                            center.Z+z>section.At(center.X+right.X*across-right.Y*along,center.Y+right.Y*across+right.X*along))continue;
                         pixels[i]=Mix(color,0x526f80);depth[i]=h;
+                        HasTerrain=true;
                         if(ShowPassages)passages[i]=0;
                     }
                     else if(ShowPassages && Math.Abs(z)<=Floors.Headroom &&
@@ -429,9 +445,8 @@ sealed class Terrain3D:IDisposable {
         }
     }
     void Highlight(Route route) {
-        void Floor(Face f) {
+        void Floor(Face f,bool local) {
             var p=f.Corners;
-            bool local=section!=null && section.Contains(f);
             V a=Project(p[0]),b=Project(p[1]);
             for(int k=2;k<p.Length;k++) {
                 var c=Project(p[k]);
@@ -441,7 +456,7 @@ sealed class Terrain3D:IDisposable {
             }
         }
         // Orbit and sub-cell moves reuse the same navigation faces, in draw order.
-        var range=(route.World,World.Cells(center.X,center.Y,Radius,Radius),center.Z,bottom,top);
+        var range=(route.World,World.Cells(center.X,center.Y,Radius,Radius),center.Z,bottom,top,section);
         if(roadRange!=range) {
             roads.Clear();
             foreach(int i in route.World.Near(center.X,center.Y,Radius,Radius)) {
@@ -451,13 +466,13 @@ sealed class Terrain3D:IDisposable {
                     float z=v.Z-center.Z;
                     if(z>=bottom)below=false;
                     if(z<=top)above=false;
-                    if(!below && !above){roads.Add(f);break;}
+                    if(!below && !above){roads.Add((f,section!=null && section.Contains(f)));break;}
                 }
             }
             roadRange=range;
         }
-        foreach(var f in roads)Floor(f);
-        if(current!=null && current.Intersects(center,Radius,Radius))foreach(var f in current.Tops)Floor(f);
+        foreach(var road in roads)Floor(road.face,road.local);
+        if(current!=null && current.Intersects(center,Radius,Radius))foreach(var f in current.Tops)Floor(f,false);
     }
     int PassageSpan=>Math.Max(1,(int)(scale*.45f));
     bool PassageVisible(int i,int span) {
@@ -474,13 +489,13 @@ sealed class Terrain3D:IDisposable {
     }
     void Outline() {
         // Highlight the near lip of a drop. Ignore the normal gradient of a slope.
-        float step=Math.Max(.8f,1.4f/scale);
+        float step=Math.Max(.8f,1.4f/scale),margin=1.5f/scale;
         int span=PassageSpan;
         for(int y=1;y<height-1;y++) {
-            int end=(y+1)*width-1;
+            int row=y*width,end=row+width-1;
             int sample=y<span || height-y<=span?1:span;
-            int left=y*width+sample,rightEdge=end+1-sample;
-            for(int i=y*width+1;i<end;i++) {
+            int left=row+sample,rightEdge=end+1-sample;
+            for(int i=row+1;i<end;i++) {
                 // Trace the union of hidden navigation faces without cutting
                 // the walls or changing the depth used by the gold route.
                 if(ShowPassages && passages[i]!=0 && PassagePixel(i,i<left || i>=rightEdge?1:sample))continue;
@@ -491,9 +506,9 @@ sealed class Terrain3D:IDisposable {
                 // A cut through masonry isn't a ledge. Keep the strong outline
                 // for actual drops, not the open ends of a sliced wall.
                 if(section!=null) {
-                    float h=z-bias,margin=1.5f/scale;
+                    float h=z-bias;
                     if(h<=bottom+margin || h>=top-margin)continue;
-                    float sx=(i%width-width*.5f)/scale,forward=((y-height*.5f)/scale-down.Z*h)/rise;
+                    float sx=(i-row-width*.5f)/scale,forward=((y-height*.5f)/scale-down.Z*h)/rise;
                     if(sx*sx+forward*forward>=Radius*Radius)continue;
                     if(center.Z+h+margin>=section.At(center.X+right.X*sx-right.Y*forward,
                         center.Y+right.Y*sx+right.X*forward))continue;
@@ -516,20 +531,24 @@ sealed class Terrain3D:IDisposable {
     public void Draw(Graphics g,Route route,Size size,V point,V horizontal,V vertical,float magnification,V player,int radius,bool mini=false,bool moving=false,bool only=false) {
         viewport=size;focus=point;zoom=magnification;
         bool auto=Range.Automatic || only;
-        var local=Range.Automatic && !only?route.UndergroundRange(player):null;
-        LocalRange=local.HasValue;
+        // The flat map shows the whole dungeon. Keep the 3D cut within both
+        // its fixed boundaries and the vertical reach of the floor section.
+        var region=Range.Automatic?Floors.UndergroundRange(player):null;
+        LocalRange=region.HasValue && !only;
         float floor=auto?point.Z-Below:Range.Low;
-        if(LocalRange)floor=local.Value.low;
+        if(region.HasValue)floor=Math.Max(region.Value.low,(float)Math.Floor(player.Z-Below));
         float readLow=floor;
         if(!mini && !only) {
             // The far corners at water level can lie well outside the circle at
             // the player's feet. Include their horizontal displacement at this pitch.
-            float baseZ=route.WaterBelow(point);
-            // A reservoir hundreds of metres below an indoor floor belongs to a
-            // different level. Only the open sea is a reliable distant horizon.
-            if(!route.World.Water.AboveOcean(point))baseZ=Math.Max(baseZ,point.Z-radius);
-            baseZ=Math.Max(baseZ,Range.Min);
-            if(auto && !LocalRange)floor=Math.Min(floor,baseZ);
+            float baseZ=floor;
+            if(!region.HasValue) {
+                baseZ=route.WaterBelow(point);
+                // Only the open sea is a reliable distant horizon.
+                if(!route.World.Water.AboveOcean(point))baseZ=Math.Max(baseZ,point.Z-radius);
+                baseZ=Math.Max(baseZ,Range.Min);
+                if(auto)floor=Math.Min(floor,baseZ);
+            }
             float drop=Math.Max(0,point.Z-Math.Max(floor,baseZ));
             float across=size.Width*.5f/zoom;
             float halfHeight=size.Height*.5f/zoom;
@@ -542,9 +561,9 @@ sealed class Terrain3D:IDisposable {
         }
         radius=Prepare(route,focus,radius,readLow,auto?point.Z+Above:Range.High);
         if(Range.Automatic) {
-            float roof=Roof(player);
-            RoofCut=roof<float.PositiveInfinity;
-            Range.Follow3D(player,floor,LocalRange?Math.Min(roof,local.Value.high):roof);
+            float roof=region.HasValue?Math.Min(region.Value.high,player.Z+Floors.Headroom):Roof(player);
+            RoofCut=!region.HasValue && roof<float.PositiveInfinity;
+            Range.Follow3D(player,floor,roof);
         }
         float low=only?-Floors.SameFloor:floor-point.Z;
         float high=only?Floors.SameFloor:Range.High==Range.Max?float.PositiveInfinity:Range.High-point.Z;
@@ -552,12 +571,12 @@ sealed class Terrain3D:IDisposable {
             dirty|=section!=null;section=null;coverageMask=null;
         } else {
             if(section==null || !section.Fits(point,player,radius,point.Z+low,route.Terrain)) {
-                section=new FloorSection(route,point,player,radius,point.Z+low);
+                section=new FloorSection(route,point,player,radius,point.Z+low,section);
                 coverageMask=null;
                 dirty=true;
             }
             // A low lintel above the player mustn't cut off a rising staircase.
-            if(Range.IncludeLanding(section.Peak))high=Range.High-point.Z;
+            if(!LocalRange && Range.IncludeLanding(section.Peak))high=Range.High-point.Z;
         }
         // Keep text, icons and routes sharp during a drag or while zooming
         // into a new mesh. The next completed frame restores the full detail.
@@ -573,7 +592,7 @@ sealed class Terrain3D:IDisposable {
             down!=vertical || scale!=zoom*factor || bottom!=low || top!=high) {
             center=focus;right=horizontal;down=vertical;scale=zoom*factor;bottom=low;top=high;Radius=radius;
             bias=1+Math.Max(Below,-low);
-            width=w;height=h;
+            width=w;height=h;HasTerrain=Count>0;
             if(faces==null)return;
             eye=V.Cross(right,down);rise=eye.Z;
             int length=width*height;

@@ -18,7 +18,10 @@ class Landmark {
     public V Point;
     public Kind Kind;
     public ItemGroup Group;
-    public string Id, Area, Name;
+    public bool RequiresDekanima;
+    public string Id, Area, Name, Requires, Alternative, Ends;
+    public string QuestId,Quest;
+    public bool AfterQuest;
     public List<Landmark> Contents;
     public List<string> Activators;
     public bool IsLoot=>Kind==Kind.Chest || Kind==Kind.Secret || Kind==Kind.Item;
@@ -27,8 +30,8 @@ class Landmark {
 sealed class Npc : Landmark {
     // The dragon's only reward is MementoMirror. The game increments this on pickup.
     public const string MirrorReward="+ROSDragonRewardCount";
-    public string QuestId,Quest,Requires,Ends,Journal;
-    public bool IsSpirit,AfterQuest;
+    public string Journal;
+    public bool IsSpirit;
 }
 // The two doors share a crossing, but lead to different buildings.
 sealed class Passage : Landmark {

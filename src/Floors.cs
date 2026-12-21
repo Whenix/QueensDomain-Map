@@ -17,36 +17,28 @@ sealed class Floors {
     public static bool Visible(float dz,bool only)=>!only || Math.Abs(dz)<=SameFloor;
     public static int Layer(float dz,bool only)=>Math.Abs(dz)<=SameFloor?0:only?-1:1;
 
-    // A lift platform can be disconnected from the landing beside it. Seed both
-    // with a 3x3 footprint, never a surface at the bottom of the shaft.
-    public static (int low,int high) LocalRange(Route route,Vector3 feet) {
-        var seen=new HashSet<Face>();
-        var queue=new Queue<Face>();
-        float floor=feet.Z,best=1.25f;
-        for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++) {
-            var p=feet+new Vector3(x*1.5f,y*1.5f,0);
-            var face=route.SurfaceAt(p,false,feet.Z-3,feet.Z+1);
-            if(face==null)continue;
-            float height=WaterMap.HeightAt(face,p),delta=Math.Abs(height-feet.Z);
-            if(delta<best){best=delta;floor=height;}
-            if(seen.Add(face))queue.Enqueue(face);
+    public static bool IsUnderground(float height)=>height< -13;
+
+    // World coordinates in metres. Keep each dungeon together across lifts and disconnected paths.
+    public static (int low,int high)? UndergroundRange(Vector3 p) {
+        if(!IsUnderground(p.Z))return null;
+        // The eastern shaft has a landing at -238 m, above the ancient domain and castle.
+        int deep=p.X>=170?-250:-220;
+        if(p.Z<deep)return (-530,deep);
+        // The library basement is directly above the prison.
+        if(p.Y< -105 && p.X>=-65 && p.X<=160) {
+            if(p.Z>=-40)return (-40,-2);
+            return p.Z>=-100?(-100,-40):(deep,-100);
         }
-        // Follow nearby stairs and ramps through walkable edges only. In a gap
-        // or moving lift, keep a bounded view around the tracked foot height.
-        float low=floor-7,high=floor+6;
-        while(queue.Count>0) {
-            var face=queue.Dequeue();
-            low=Math.Min(low,face.Center.Z-1);
-            high=Math.Max(high,face.Center.Z+1);
-            if(face.Next==null)continue;
-            foreach(var edge in face.Next) {
-                var next=route.World.Ground[edge.index];
-                if(!seen.Add(next) || Vector3.DistanceSquared(next.Center,feet)>24*24 ||
-                   Math.Abs(next.Center.Z-floor)>Headroom)continue;
-                queue.Enqueue(next);
-            }
+        // The summit hall and its -120 m landing sit directly over two
+        // matching galleries at -156 and -194 m in the Record of Sins.
+        if(p.X>=55 && p.X<125 && p.Y>=-70 && p.Y<=110) {
+            if(p.Z>=-66)return (-66,-2);
+            return p.Z>=-130?(-130,-66):(deep,-130);
         }
-        return ((int)Math.Floor(low),(int)Math.Ceiling(high));
+        // The mausoleum reaches -106 in the east. In the west the swamp starts at -101.
+        int split=p.X>=125?-110:-94;
+        return p.Z>=split?(split,-2):(deep,split);
     }
 
     // Fit just the connected neighbourhood. A long descent should not shrink the local view.

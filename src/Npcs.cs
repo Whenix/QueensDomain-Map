@@ -12,9 +12,9 @@ sealed partial class WorldLoader {
         }
         // The manager saves the selected scene index under its GUID. Its named
         // quest flag can change before the level containing the manager loads.
-        Dictionary<int,(string id,string flag,bool after)> NpcQuests() {
+        Dictionary<int,(string id,string flag,bool after)> QuestScenes() {
             var quests=new Dictionary<int,(string,string,bool)>();
-            if(!ids.ContainsKey("LookAtPlayerArea") || !ids.ContainsKey("ActorQuestStateManager_C"))return quests;
+            if(!ids.ContainsKey("ActorQuestStateManager_C"))return quests;
             for(int i=1;i<=count;i++) {
                 if(Name(I(header,Obj(i)))!="ActorQuestStateManager_C")continue;
                 int p=Field(i,"States","ArrayProperty");

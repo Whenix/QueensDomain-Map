@@ -78,6 +78,7 @@ sealed class MapArt : IDisposable {
     readonly List<RectangleF> labels=new List<RectangleF>();
     static readonly int[] LabelOffsets={-25,25,-49,49};
     readonly HashSet<string> areas=new HashSet<string>();
+    readonly HashSet<(V point,string activator)> walls=new HashSet<(V,string)>();
     readonly PointF[] stroke=new PointF[256];
     readonly List<PointF> simplified=new List<PointF>(256);
     sealed class Band {
@@ -135,6 +136,12 @@ sealed class MapArt : IDisposable {
             if(best==0)break;
         }
         return selected;
+    }
+    public string Describe(Landmark mark) {
+        string state=mark.Kind==Kind.Crystal || mark.Kind==Kind.Gate ? Progress.Seen(mark)?"  ·  已到访":"  ·  未到访":"";
+        float dz=mark.Point.Z-Stack.Height;
+        string level=Math.Abs(dz)>Floors.SameFloor?$"  {(dz>0?"↑":"↓")}{Math.Abs(dz):F0} m":"";
+        return $"{Progress.Title(mark)}{state}{level}     高度 {mark.Point.Z:F0} m     直线距离 {V.Distance(Player.Point,mark.Point):F0} m";
     }
     public static void Text(Graphics g,string label,float x,float y,Color c,Font font=null,bool box=false,SizeF? measured=null) {
         if(font==null)font=Caption;
@@ -552,18 +559,61 @@ sealed class MapArt : IDisposable {
             }
         }
     }
-    bool OverlapsLabel(RectangleF rect) {
-        foreach(var other in labels)if(rect.IntersectsWith(other))return true;
+    bool OverlapsLabel(RectangleF rect,int first=0) {
+        for(int i=first;i<labels.Count;i++)if(rect.IntersectsWith(labels[i]))return true;
         return false;
+    }
+    // Search the nearest free slot first. Cap leader lines at 80 UI pixels.
+    static readonly Point[] SymbolOffsets=(
+        from x in Enumerable.Range(-16,33)
+        from y in Enumerable.Range(-16,33)
+        let distance=x*x+y*y
+        where distance>0 && distance<=256
+        orderby distance
+        select new Point(5*x,5*y)).ToArray();
+    // Separate overlapping symbols in screen space. The landmark itself stays
+    // at the original world position for distance, height and routing.
+    PointF PlaceSymbol(Graphics g,PointF anchor,int radius,bool avoidPlayer) {
+        var size=UiSize;
+        RectangleF Box(PointF p)=>new RectangleF(p.X-radius,p.Y-radius,radius*2,radius*2);
+        bool Free(PointF p,int first=0)=>p.X>=radius && p.Y>=radius && p.X<=size.Width-radius && p.Y<=size.Height-radius &&
+            !OverlapsLabel(Box(p),first);
+        PointF Connect(PointF point) {
+            using(var edge=new Pen(Color.FromArgb(170,Ink),3))
+            using(var line=new Pen(Color.FromArgb(210,White))) {
+                g.DrawLine(edge,anchor,point);
+                g.DrawLine(line,anchor,point);
+                g.DrawEllipse(line,anchor.X-1,anchor.Y-1,2,2);
+            }
+            return point;
+        }
+        if(!InsideUi(anchor) || Free(anchor,avoidPlayer?0:1))return anchor;
+        // The first reserved rectangle is the player arrow. Keep the bearing
+        // to a nearby landmark even when the arrow completely covers it.
+        var arrow=labels[0];
+        if(avoidPlayer && arrow.IntersectsWith(Box(anchor))) {
+            float x=arrow.X+arrow.Width/2,y=arrow.Y+arrow.Height/2,dx=anchor.X-x,dy=anchor.Y-y;
+            float length=Math.Max(Math.Abs(dx),Math.Abs(dy));
+            float offset=arrow.Width/2+radius+1;
+            var p=length<1?new PointF(x,y-offset):new PointF(x+dx*offset/length,y+dy*offset/length);
+            if(Free(p))return Connect(p);
+        }
+        foreach(var d in SymbolOffsets) {
+            var point=new PointF(anchor.X+d.X,anchor.Y+d.Y);
+            if(Free(point))return Connect(point);
+        }
+        return anchor;
     }
     bool PlaceLabel(Graphics g,PointF p,string title,Color color,int gap=0) {
         var size=g.MeasureString(title,Bold);
         var viewport=UiSize;
+        float half=size.Width*.5f+6;
+        float x=Math.Max(half,Math.Min(p.X,viewport.Width-half));
         foreach(int offset in LabelOffsets) {
             float y=p.Y+offset+Math.Sign(offset)*gap;
-            var rect=new RectangleF(p.X-size.Width*.5f-6,y-size.Height*.5f-3,size.Width+12,size.Height+6);
+            var rect=new RectangleF(x-half,y-size.Height*.5f-3,size.Width+12,size.Height+6);
             if(rect.Left<0 || rect.Right>viewport.Width || rect.Top<0 || rect.Bottom>viewport.Height || OverlapsLabel(rect))continue;
-            Text(g,title,p.X,y,color,Bold,true,size);labels.Add(rect);
+            Text(g,title,x,y,color,Bold,true,size);labels.Add(rect);
             return true;
         }
         return false;
@@ -594,15 +644,11 @@ sealed class MapArt : IDisposable {
         try {
             if(Trail.Available && Trail.Keep)Lines(g,Trail.Samples,false,scene:scene);
             else RecentTrail(g,Environment.TickCount,scene);
+            scene.DrawRoute(g,Route,player,Mini,Ui.Factor);
             var state=g.Save();
             Ui.Apply(g);Marks(g,scene,player);
+            if(Route.PartialStart is V start)DrawPartialStart(g,start,scene);
             g.Restore(state);
-            scene.DrawRoute(g,Route,player,Mini,Ui.Factor);
-            if(Route.PartialStart is V start) {
-                state=g.Save();
-                Ui.Apply(g);DrawPartialStart(g,start,scene);
-                g.Restore(state);
-            }
         } finally {if(!Mini)Size=flatSize;}
     }
     // Terrain and paths use native pixels. Project labels and hit targets into the
@@ -611,11 +657,12 @@ sealed class MapArt : IDisposable {
         p.X<=Size.Width/Ui.Factor+margin && p.Y<=Size.Height/Ui.Factor+margin;
     bool LiftHint(Landmark m,float floor,Terrain3D scene) {
         const int radius=12,maxDrop=45;
-        if(m.Kind!=Kind.Lift || Math.Abs(m.Point.Z-floor)>maxDrop)return false;
+        if(m.Kind!=Kind.Lift)return false;
+        float drop=Math.Abs(m.Point.Z-floor);
+        if(drop<=Floors.SameFloor || drop>maxDrop)return false;
         if(scene!=null) {
-            if(!scene.LocalRange || scene.Visible(m.Point))return false;
-        } else if(WorldView || LimitToFloor || Depth?.Automatic==false ||
-            World.Water.Ceiling(floor)==float.MaxValue || VisibleAt(m.Point))return false;
+            if(!scene.LocalRange)return false;
+        } else if(WorldView || LimitToFloor || Depth?.Automatic==false || !Floors.IsUnderground(floor))return false;
         var delta=m.Point-Player.Point;
         return delta.X*delta.X+delta.Y*delta.Y<=radius*radius;
     }
@@ -637,11 +684,12 @@ sealed class MapArt : IDisposable {
     }
     void Marks(Graphics g,Terrain3D scene=null,V feet=default) {
         const float MiniLootHeightLimit=100;
-        Hits.Clear();labels.Clear();areas.Clear();
+        Hits.Clear();labels.Clear();areas.Clear();walls.Clear();
         var player=Ui.Units(scene==null?Screen(Player.Point):scene.Screen(feet));
         float scale=(scene?.Scale??Scale)/Ui.Factor,floor=scene==null?FloorZ:feet.Z;
         labels.Add(new RectangleF(player.X-17,player.Y-17,34,34));
-        if(!Mini && (scene!=null || Depth!=null))labels.Add((scene?.Range??Depth).Bounds);
+        var panel=Mini?Rectangle.Empty:(scene?.Range??Depth)?.Bounds??Rectangle.Empty;
+        if(!panel.IsEmpty)labels.Add(panel);
         Landmark nearby=null;
         float nearest=12*12;
         bool detail=scale>TerrainInk.DetailZoom;
@@ -661,15 +709,23 @@ sealed class MapArt : IDisposable {
             foreach(var m in group)if(m.Kind!=Kind.Item || (m.Group&selected)!=0)Add(m);
         }
         if(Trail.Available)foreach(var pin in Trail.Pins)Add(pin);
+        if(!Mini) {
+            var size=UiSize;
+            // Reserve the ruler and, in 3D, the compass and bottom controls.
+            if(scene!=null)labels.Add(new RectangleF(15,15,64,64));
+            labels.Add(new RectangleF(0,size.Height-54,scene==null?160:size.Width,54));
+        }
         if(scene==null && PassagePreview!=null)DrawPassage(g,PassagePreview);
         void Add(Landmark m) {
+            if(m.RequiresDekanima && !Player.Dekanima)return;
             var at=m.Point;
             bool lift=LiftHint(m,floor,scene);
             // Draw the lift at the current landing, keeping its actual height for the label.
             if(lift)at.Z=floor;
             if(scene!=null && !scene.Visible(at))return;
             var p=Ui.Units(scene==null?Screen(at):scene.Screen(at));
-            if(!InsideUi(p,5) || (scene==null && !VisibleAt(at)))return;
+            if(!InsideUi(p,Mini?5:0) || panel.Contains(Point.Round(p)) || (scene==null && !VisibleAt(at)))return;
+            if(scene!=null && !lift && m.Kind!=Kind.Pin && !scene.OnVisibleFloor(at))return;
             float distance=Math.Abs(m.Point.Z-focus);
             if(Mini && distance>MiniLootHeightLimit && m.IsLoot)return;
             if(scene==null && !WorldView && !lift && distance>Floors.Headroom && m.Kind!=Kind.Pin) {
@@ -677,12 +733,21 @@ sealed class MapArt : IDisposable {
                 if(surface!=null && Math.Abs(surface.Center.Z-focus)+4<distance)return;
             }
             if((m.IsLoot || m.Kind==Kind.Npc) && !Progress.Remaining(m))return;
+            // Paired wall actors at the temple share one switch and one map position.
+            if(m.Kind==Kind.Secret && m.Contents==null && m.Activators?.Count==1 &&
+                !walls.Add((m.Point,m.Activators[0])))return;
             if(Mini && m.IsLoot && m.Kind!=Kind.Item && Math.Abs(m.Point.Z-floor)<3.5f) {
                 float dist=V.DistanceSquared(m.Point,Player.Point);
                 if(dist<nearest){nearest=dist;nearby=m;}
             }
+            bool navigation=m.Kind==Kind.Crystal || m.Kind==Kind.Gate || m.Kind==Kind.Passage || m.Kind==Kind.Lift;
+            if(!Mini || navigation) {
+                int radius=Mini?9:m.Kind==Kind.Item && !itemDetails?5:10;
+                if(Mini || (scene!=null || !WorldView) && scale>=3)
+                    p=PlaceSymbol(g,p,radius,navigation || scale>=4);
+                labels.Add(new RectangleF(p.X-radius,p.Y-radius,radius*2,radius*2));
+            }
             Hits.Add((p,m));
-            if(!Mini)labels.Add(new RectangleF(p.X-10,p.Y-10,20,20));
         }
         ItemGroup VisibleGroup(Landmark mark) {
             var group=mark.Group&selected;
@@ -708,7 +773,13 @@ sealed class MapArt : IDisposable {
                 if(placed && areaLabel)areas.Add(t);
                 if(placed || !container)continue;
             }
-            if(detail && arrow!="" && m.Kind!=Kind.Item && m.Kind!=Kind.Npc) Text(g,arrow,p.X,p.Y-15,White,Tiny,true);
+            if(detail && arrow!="" && m.Kind!=Kind.Item && m.Kind!=Kind.Npc) {
+                var hint=new RectangleF(p.X-10,p.Y-31,20,21);
+                if(hint.Top>=0 && !OverlapsLabel(hint)) {
+                    Text(g,arrow,p.X,p.Y-20,White,Tiny,true);
+                    labels.Add(hint);
+                }
+            }
         }
         for(int i=Hits.Count-1;i>=0;i--) {
             var h=Hits[i];

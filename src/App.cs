@@ -265,10 +265,7 @@ sealed class Canvas:Control {
             var exits=Art.World.MarksByKind[Kind.Passage].OfType<Passage>().Where(d=>d.From==m).Select(d=>d.To.Name);
             Hint("传送回廊  ·  可到"+string.Join("、",exits)+"     Shift + 左键查看入口");
         }
-        else {
-            string state=m.Kind==Kind.Crystal || m.Kind==Kind.Gate ? Art.Progress.Seen(m)?"  ·  已到访":"  ·  未到访":"";
-            Hint($"{Art.Progress.Title(m)}{state}     高度 {m.Point.Z:F0} m     直线距离 {V.Distance(Art.Player.Point,m.Point):F0} m");
-        }
+        else Hint(Art.Describe(m));
     }
     protected override void OnMouseLeave(EventArgs e)=>Hint(null);
     internal void PreviewPassage(Landmark mark) {
@@ -722,7 +719,7 @@ sealed class Explorer:Form {
     }
     void Message(){
         if(volume!=null) {
-            status.Text=session.Warning??"左键寻路    Ctrl + 左键标记或取消    左键拖动平移    右键旋转    滚轮缩放    Shift + 滚轮调整上限    Esc 收起";
+            status.Text=session.Warning??"左键寻路    右键清除路线    Ctrl + 左键标记或取消    左键拖动平移    右键拖动旋转    滚轮缩放    Shift + 滚轮调整上限    Esc 收起";
             return;
         }
         if(map.DrawFailed){status.Text="2D 绘制失败，请尝试缩放或切换视图。详情见 render-error.log。";return;}

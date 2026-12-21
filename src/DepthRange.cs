@@ -60,8 +60,10 @@ sealed class DepthRange {
     public void Reset(){End();Automatic=true;wheelRemainder=0;Track(anchor);}
     public void ShowAll(){End();Automatic=false;wheelRemainder=0;Low=Min;High=Max;}
     public void Layout(Size size) {
-        int height=Collapsed?54:Math.Min(452,Math.Max(204,size.Height-40));
-        Bounds=new Rectangle(size.Width-148,16,132,height);
+        // Leave room for one row of icons above and two columns on the right.
+        const int top=26,right=48,width=132;
+        int height=Collapsed?54:Math.Min(452,Math.Max(204,size.Height-2*top));
+        Bounds=new Rectangle(size.Width-width-right,top,width,height);
     }
     public int Y(float z)=>Top+(int)Math.Round((Max-Math.Max(Min,Math.Min(Max,z)))*(Bottom-Top)/(Max-Min));
     int Delta(int pixels)=>(int)Math.Round(pixels*(double)(Max-Min)/(Bottom-Top));

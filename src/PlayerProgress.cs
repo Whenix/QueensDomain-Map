@@ -46,22 +46,18 @@ sealed class PlayerProgress {
         return Disk!=null && Disk.Unlocked.Contains(id);
     }
     public bool Seen(Landmark mark) {
-        if(Unlocked(mark.Id))return true;
-        if(mark is Npc npc)return Unlocked(npc.Journal) || Unlocked(npc.Ends);
+        if(Unlocked(mark.Id) || Unlocked(mark.Ends))return true;
+        if(mark is Npc npc)return Unlocked(npc.Journal);
         if(mark.Activators==null || mark.Activators.Count==0)return false;
         foreach(var id in mark.Activators)if(!Unlocked(id))return false;
         return true;
     }
     public bool Remaining(Landmark mark) {
         if(live==null && (waitingSince.HasValue || Disk==null))return false;
-        if(mark is Npc npc) {
-            if(npc.IsSpirit && !Unlocked(Npc.MirrorReward))return false;
-            if(Seen(npc))return false;
-            if(npc.Requires!=null && !Unlocked(npc.Requires))return false;
-            // Completing the quest can precede the scene change. While the manager
-            // still has scene 0 loaded, the living NPCs are the ones in the room.
-            return npc.AfterQuest==Unlocked(npc.QuestId??npc.Quest);
-        }
+        if(mark.Requires!=null && !Unlocked(mark.Requires) && !Unlocked(mark.Alternative))return false;
+        // Completing a quest may precede the actual scene change.
+        if(mark.AfterQuest!=Unlocked(mark.QuestId??mark.Quest))return false;
+        if(mark is Npc npc && npc.IsSpirit && !Unlocked(Npc.MirrorReward))return false;
         if(mark.Contents==null || mark.Contents.Count==0)return !Seen(mark);
         foreach(var child in mark.Contents)if(!Seen(child))return true;
         return false;

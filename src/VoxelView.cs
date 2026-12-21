@@ -26,6 +26,16 @@ sealed class VoxelView:Control {
     bool moved;
     Size field;
     RectangleF scaleBar;
+    Point? pointer;
+    Landmark Hovered=>pointer.HasValue?art.Hit(pointer.Value,spatial:true):null;
+    bool OverControls(Point point)=>Scene.Range.Bounds.Contains(point) || scaleBar.Contains(point) ||
+        (point.X-47)*(point.X-47)+(point.Y-47)*(point.Y-47)<=30*30;
+    void Hover(Point? pixel) {
+        var before=Hovered;
+        pointer=pixel;
+        if(before!=Hovered)Invalidate(new Rectangle(0,0,Width,Header));
+    }
+    protected override void OnMouseLeave(EventArgs e)=>Hover(null);
     public VoxelView(MapArt source,Terrain3D scene,Action flat,Action fold,Action<V> pin) {
         art=source;Scene=scene;this.pin=pin;Dock=DockStyle.Fill;DoubleBuffered=true;ResizeRedraw=true;BackColor=Sea;
         AccessibleName="3D 地图";
@@ -63,6 +73,7 @@ sealed class VoxelView:Control {
     }
     protected override void OnMouseDown(MouseEventArgs e) {
         if(e.Y<Header || (e.Button!=MouseButtons.Left && e.Button!=MouseButtons.Right))return;
+        Hover(null);
         var panel=Scene.Range;
         var p=FieldPoint(e);
         if(panel.Bounds.Contains(p)) {
@@ -84,8 +95,12 @@ sealed class VoxelView:Control {
             if(before!=(range.Low,range.High,range.Automatic))Invalidate();
             return;
         }
-        if(drag==MouseButtons.None || scale<=0 || previous==e.Location)return;
-        if(drag==MouseButtons.Left && !moved && !IsDrag(e.Location))return;
+        if(drag==MouseButtons.None) {
+            Hover(e.Y<Header || OverControls(FieldPoint(e))?null:new Point(e.X,e.Y-Header));
+            return;
+        }
+        if(scale<=0 || previous==e.Location)return;
+        if(!moved && !IsDrag(e.Location))return;
         moved=true;
         float x=e.X-previous.X,y=e.Y-previous.Y;
         previous=e.Location;
@@ -104,14 +119,16 @@ sealed class VoxelView:Control {
         if(Scene.Range.Dragging && e.Button==MouseButtons.Left) {
             Scene.Range.Move(FieldPoint(e).Y);Scene.Range.End();Capture=false;Invalidate();return;
         }
-        if(e.Button!=drag)return;
-        bool click=drag==MouseButtons.Left && !moved && !IsDrag(e.Location);
+        if(drag==MouseButtons.None || e.Button!=drag)return;
+        bool click=!moved && !IsDrag(e.Location);
         drag=MouseButtons.None;Capture=false;
         if(!click || art.Player==null || e.Y<Header || !ClientRectangle.Contains(e.Location) ||
            field.Width!=Width || field.Height!=Height-Header)return;
         var point=FieldPoint(e);
-        if(Scene.Range.Bounds.Contains(point) || scaleBar.Contains(point) ||
-           (point.X-47)*(point.X-47)+(point.Y-47)*(point.Y-47)<=30*30)return;
+        if(OverControls(point))return;
+        if(e.Button==MouseButtons.Right) {
+            art.Route.Set(null);Invalidate();return;
+        }
         var pixel=new Point(e.X,e.Y-Header);
         var target=art.Hit(pixel,spatial:true)?.Point??Scene.Pick(art.Route,pixel);
         if(!target.HasValue)return;
@@ -166,12 +183,17 @@ sealed class VoxelView:Control {
         Scene.Draw(g,art.Route,field,center,right,down,scale,player,radius,moving:drag!=MouseButtons.None || depth.Dragging,only:only);
         Decorate(g,art,Scene,player,field);
         Ui.Apply(g);
-        if(Scene.Count==0)MapArt.Text(g,Scene.Loading?"正在读取附近的地形":"当前范围没有碰撞模型，点击“回到位置”返回角色处",units.Width*.5f,units.Height*.66f,White,null,true);
+        if(!Scene.HasTerrain)MapArt.Text(g,Scene.Loading?"正在读取附近的地形":"当前范围没有可显示的地形，点击“回到位置”返回角色处",units.Width*.5f,units.Height*.66f,White,null,true);
         Dial(g,units.Height,scale/Ui.Factor);
         depth.Draw(g,player.Z,false);
         g.Restore(state);
         using(var panel=new SolidBrush(Color.FromArgb(27,39,39)))g.FillRectangle(panel,0,0,Width,Header);
         var title=new Rectangle(Ui.Px(18),0,Math.Max(0,Width-Ui.Px(36)),Header);
+        if(Hovered is Landmark mark) {
+            TextRenderer.DrawText(g,art.Describe(mark),Font,title,White,
+                TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
+            return;
+        }
         string area=art.World.AreaAt(player);
         string status=art.Route.Goal.HasValue?"     "+art.Route.Status:"";
         string range=only?"本层 ±2.5 m":depth.Automatic?Scene.RoofCut?"通道内 · 已隐藏顶部":"自动跟随":$"{depth.Low} ～ {depth.High} m";

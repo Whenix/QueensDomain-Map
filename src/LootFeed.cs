@@ -64,9 +64,11 @@ sealed class LootFeed : IDisposable {
         var npcs=world.Marks.OfType<Npc>().ToArray();
         var ids=world.Marks.Where(m=>m.IsLoot).SelectMany(m=>m.Contents==null?
             new[]{m}.AsEnumerable():m.Contents.Concat(new[]{m})).Where(m=>m.Id!=null).Select(m=>m.Id)
-            .Concat(npcs.SelectMany(n=>new[]{n.Id,n.QuestId}).Where(id=>id!=null))
+            .Concat(npcs.Select(n=>n.Id).Concat(world.Marks.Select(m=>m.QuestId)).Where(id=>id!=null))
             .Concat(world.Marks.Where(m=>m.Activators!=null).SelectMany(m=>m.Activators)).Distinct().ToArray();
-        var names=npcs.SelectMany(n=>new[]{n.Quest,n.Requires,n.Ends,n.Journal,n.IsSpirit?Npc.MirrorReward:null})
+        var names=npcs.SelectMany(n=>new[]{n.Journal,n.IsSpirit?Npc.MirrorReward:null})
+            .Concat(world.Marks.Where(m=>m.Quest!=null || m.Requires!=null || m.Ends!=null)
+                .SelectMany(m=>new[]{m.Quest,m.Requires,m.Alternative,m.Ends}))
             .Where(n=>n!=null && Regex.IsMatch(n,@"^[@+][A-Za-z0-9_]+\z")).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if(ids.Length==0 || ids.Length+16>MaxBytes)return false;
         if(ids.Length+names.Length+16>MaxBytes || names.Sum(n=>n.Length+1)>4096)names=Array.Empty<string>();

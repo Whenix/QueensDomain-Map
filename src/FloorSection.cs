@@ -10,7 +10,10 @@ using V=Vector3;
 sealed class FloorSection {
     public readonly int Left,Top,Size;
     public readonly float[] Heights;
-    readonly HashSet<Face> connected=new HashSet<Face>();
+    readonly HashSet<Face> connected;
+    readonly Queue<Face> queue;
+    readonly float[] background,rows;
+    sbyte[] mask;
     readonly V anchor;
     readonly Dekanima terrain;
     readonly float bottom;
@@ -22,16 +25,23 @@ sealed class FloorSection {
         center.X-radius>=Left+4 && center.Y-radius>=Top+4 &&
         center.X+radius<Left+Size-4 && center.Y+radius<Top+Size-4;
 
-    public FloorSection(Route route,V center,V player,int radius,float low) {
+    public FloorSection(Route route,V center,V player,int radius,float low,FloorSection previous=null) {
         anchor=player;terrain=route.Terrain;bottom=low;
         int extent=radius+CollisionIndex.Reader.Padding;
         Left=(int)Math.Floor(center.X)-extent;Top=(int)Math.Floor(center.Y)-extent;
         Size=2*extent+1;
-        Heights=new float[Size*Size];
+        // The view hands off its old buffers. A new section identity triggers a fresh GPU upload.
+        if(previous?.Size!=Size)previous=null;
+        Heights=previous?.Heights??new float[Size*Size];
+        background=previous?.background??new float[Heights.Length];
+        rows=previous?.rows??new float[5*Size];
+        mask=previous?.mask;
+        connected=previous?.connected??new HashSet<Face>();
+        connected.Clear();
+        queue=previous?.queue??new Queue<Face>();
         var ground=route.World.Ground;
         int start=route.Nearest(player);
         if(start>=0) {
-            var queue=new Queue<Face>();
             connected.Add(ground[start]);queue.Enqueue(ground[start]);
             while(queue.Count>0)foreach(var edge in queue.Dequeue().Next) {
                 var next=ground[edge.index];
@@ -45,7 +55,6 @@ sealed class FloorSection {
         // The nearest connected storey wins at crossings. Other rooms keep
         // their own floor even if it is well below the player's feet.
         float blank=low-1,peak=player.Z+Floors.SameFloor;
-        var background=new float[Heights.Length];
         for(int i=0;i<Heights.Length;i++)background[i]=Heights[i]=blank;
         void Sample(V p,bool local) {
             if(p.Z<low || p.Z>player.Z+Floors.Headroom)return;
@@ -56,8 +65,9 @@ sealed class FloorSection {
             if(layer[i]==blank || Math.Abs(p.Z-player.Z)<Math.Abs(layer[i]-player.Z))layer[i]=p.Z;
             if(local && V.DistanceSquared(p,player)<=24*24)peak=Math.Max(peak,p.Z+1.5f);
         }
-        void Add(Face f,bool local) {
+        void Add(Face f,bool navigation) {
             if(f.Center.Z<low || f.Center.Z>player.Z+Floors.Headroom)return;
+            bool local=navigation && connected.Contains(f);
             Sample(f.Center,local);
             var p=f.Corners;
             for(int i=2;i<p.Length;i++) {
@@ -70,7 +80,7 @@ sealed class FloorSection {
                 }
             }
         }
-        foreach(int i in route.World.Near(center.X,center.Y,extent,extent))Add(ground[i],connected.Contains(ground[i]));
+        foreach(int i in route.World.Near(center.X,center.Y,extent,extent))Add(ground[i],true);
         // Moving lifts and jump platforms need not belong to the routing graph.
         foreach(var f in route.World.NearMetal(center.X,center.Y,extent,extent))
             if(Math.Abs(f.Center.Z-player.Z)<=Floors.SameFloor)Add(f,false);
@@ -81,20 +91,24 @@ sealed class FloorSection {
 
         // Recast stops short of walls. Allow two metres for door jambs and
         // masonry. Expand high ground first to keep the lips of drops intact.
-        var row=new float[Heights.Length];
-        void Extend(float[] layer) {
-            float Max(float[] a,int i,int d)=>Math.Max(a[i],
-                Math.Max(Math.Max(a[i-d],a[i+d]),Math.Max(a[i-2*d],a[i+2*d])));
-            for(int y=0;y<Size;y++)
-                for(int i=y*Size+2;i<(y+1)*Size-2;i++)row[i]=Max(layer,i,1);
-            for(int y=2;y<Size-2;y++)
-                for(int i=y*Size+2;i<(y+1)*Size-2;i++)layer[i]=Max(row,i,Size);
-        }
         Extend(Heights);Extend(background);
         Peak=peak;
         for(int i=0;i<Heights.Length;i++) {
             if(Heights[i]>blank)Heights[i]+=1.5f;
             else if(background[i]>blank)Heights[i]=background[i]+3;
+        }
+    }
+    // Only the last five horizontal maxima are needed. Their order in the ring
+    // is irrelevant, and the middle input row is safe to overwrite.
+    void Extend(float[] layer) {
+        static float Max(float a,float b)=>a>b?a:b;
+        static float Max5(float[] a,int i,int d)=>Max(a[i],
+            Max(Max(a[i-d],a[i+d]),Max(a[i-2*d],a[i+2*d])));
+        for(int y=0;y<Size;y++) {
+            int row=y*Size,slot=y%5*Size;
+            for(int x=2;x<Size-2;x++)rows[slot+x]=Max5(layer,row+x,1);
+            if(y<4)continue;
+            for(int x=2;x<Size-2;x++)layer[row-2*Size+x]=Max5(rows,2*Size+x,Size);
         }
     }
     public float At(float x,float y) {
@@ -109,7 +123,7 @@ sealed class FloorSection {
     // Bilinear interpolation never exceeds the extrema of the four samples.
     // On CPU, only triangles crossing a cut need a per-pixel height lookup.
     public sbyte[] Classify(CollisionIndex.Geometry mesh) {
-        var result=new sbyte[mesh.Count];
+        if(mask==null || mask.Length<mesh.Count)mask=new sbyte[mesh.Count];
         for(int i=0;i<mesh.Count;i++) {
             ref var f=ref mesh.Data[i];
             var lo=V.Min(f.A,V.Min(f.B,f.C));var hi=V.Max(f.A,V.Max(f.B,f.C));
@@ -121,11 +135,11 @@ sealed class FloorSection {
                 float limit=Heights[k];
                 if(lo.Z<=limit)above=false;
                 if(hi.Z>limit)below=false;
+                if(!above && !below)break;
             }
-            if(above)result[i]=-1;
-            else if(below)result[i]=1;
+            mask[i]=(sbyte)(above?-1:below?1:0);
         }
-        return result;
+        return mask;
     }
 }
 }
