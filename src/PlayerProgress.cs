@@ -58,7 +58,9 @@ sealed class PlayerProgress {
             if(npc.IsSpirit && !Unlocked(Npc.MirrorReward))return false;
             if(Seen(npc))return false;
             if(npc.Requires!=null && !Unlocked(npc.Requires))return false;
-            return npc.AfterQuest==(Unlocked(npc.QuestId) || Unlocked(npc.Quest));
+            // Completing the quest can precede the scene change. While the manager
+            // still has scene 0 loaded, the living NPCs are the ones in the room.
+            return npc.AfterQuest==Unlocked(npc.QuestId??npc.Quest);
         }
         if(mark.Contents==null || mark.Contents.Count==0)return !Seen(mark);
         foreach(var child in mark.Contents)if(!Seen(child))return true;

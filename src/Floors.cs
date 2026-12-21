@@ -17,6 +17,38 @@ sealed class Floors {
     public static bool Visible(float dz,bool only)=>!only || Math.Abs(dz)<=SameFloor;
     public static int Layer(float dz,bool only)=>Math.Abs(dz)<=SameFloor?0:only?-1:1;
 
+    // A lift platform can be disconnected from the landing beside it. Seed both
+    // with a 3x3 footprint, never a surface at the bottom of the shaft.
+    public static (int low,int high) LocalRange(Route route,Vector3 feet) {
+        var seen=new HashSet<Face>();
+        var queue=new Queue<Face>();
+        float floor=feet.Z,best=1.25f;
+        for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++) {
+            var p=feet+new Vector3(x*1.5f,y*1.5f,0);
+            var face=route.SurfaceAt(p,false,feet.Z-3,feet.Z+1);
+            if(face==null)continue;
+            float height=WaterMap.HeightAt(face,p),delta=Math.Abs(height-feet.Z);
+            if(delta<best){best=delta;floor=height;}
+            if(seen.Add(face))queue.Enqueue(face);
+        }
+        // Follow nearby stairs and ramps through walkable edges only. In a gap
+        // or moving lift, keep a bounded view around the tracked foot height.
+        float low=floor-7,high=floor+6;
+        while(queue.Count>0) {
+            var face=queue.Dequeue();
+            low=Math.Min(low,face.Center.Z-1);
+            high=Math.Max(high,face.Center.Z+1);
+            if(face.Next==null)continue;
+            foreach(var edge in face.Next) {
+                var next=route.World.Ground[edge.index];
+                if(!seen.Add(next) || Vector3.DistanceSquared(next.Center,feet)>24*24 ||
+                   Math.Abs(next.Center.Z-floor)>Headroom)continue;
+                queue.Enqueue(next);
+            }
+        }
+        return ((int)Math.Floor(low),(int)Math.Ceiling(high));
+    }
+
     // Fit just the connected neighbourhood. A long descent should not shrink the local view.
     public static (Vector3 center,float zoom) Frame(Route route,Vector3 anchor,bool only,Size viewport) {
         var faces=route.World.Ground;

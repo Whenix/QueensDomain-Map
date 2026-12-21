@@ -43,10 +43,10 @@ sealed class MapArt : IDisposable {
     public Passage PassagePreview;
     public bool WorldView;
     public bool LimitToFloor=>ThisFloorOnly && !WorldView;
-    float miniLow=float.MinValue;
+    (float low,float high) miniRange=(float.MinValue,float.MaxValue);
     (float bottom,float top) waterRange,lastWater;
-    public float Lower=>Mini?miniLow:Depth==null || Depth.Low==Depth.Min?float.MinValue:Depth.Low;
-    public float Upper=>Mini || Depth==null?World.Water.Ceiling(FloorZ):Depth.High==Depth.Max?float.MaxValue:Depth.High;
+    public float Lower=>Mini?miniRange.low:Depth==null || Depth.Low==Depth.Min?float.MinValue:Depth.Low;
+    public float Upper=>Mini?miniRange.high:Depth==null?World.Water.Ceiling(FloorZ):Depth.High==Depth.Max?float.MaxValue:Depth.High;
     public float FocusZ=>Math.Max(Lower,Math.Min(Upper,FloorZ));
     bool VisibleAt(V p)=>p.Z>=Lower && p.Z<=Upper && Floors.Visible(p.Z-FocusZ,LimitToFloor) &&
         (p.Z+WaterMap.Shallow>=waterRange.top || p.Z>=WaterAt(p).bottom);
@@ -67,7 +67,11 @@ sealed class MapArt : IDisposable {
         return VisibleAt(target)?target:(V?)null;
     }
     public V Center;
+    public UiScale Ui;
+    Size UiSize=>Ui.Units(Size);
+    // Scale is native pixels per metre. Zoom is independent of the game resolution.
     public float Scale;
+    public float Zoom {get=>Scale/Ui.Factor;set=>Scale=value*Ui.Factor;}
     public Size Size;
     public bool Mini;
     public List<(PointF pixel,Landmark mark)> Hits=new List<(PointF,Landmark)>();
@@ -76,12 +80,11 @@ sealed class MapArt : IDisposable {
     readonly HashSet<string> areas=new HashSet<string>();
     readonly PointF[] stroke=new PointF[256];
     readonly List<PointF> simplified=new List<PointF>(256);
-    sealed class Band : IDisposable {
+    sealed class Band {
         public readonly TerrainInk Ink=new TerrainInk();
         public readonly List<(Face face,Surface paint)>[] Layers=Enumerable.Range(0,TerrainInk.Steps+1).Select(i=>new List<(Face,Surface)>()).ToArray();
         public readonly PointF[][] Shapes=Enumerable.Range(0,7).Select(n=>new PointF[n]).ToArray();
         public Bitmap Image;
-        public void Dispose(){Image?.Dispose();Image=null;Ink.Dispose();}
     }
     readonly Band[] bands;
     readonly int[] cuts;
@@ -93,13 +96,19 @@ sealed class MapArt : IDisposable {
     int cachedCount,cachedRevision,panMargin;
     float checkedFloor,safeDelta;
     V anchor,trailAnchor;
-    float lastFloor,lastScale,lastLower,lastUpper;
+    float lastFloor,lastScale,lastUi,lastLower,lastUpper;
     bool lastMode,lastWorld,wholeTrail;
     Dekanima lastTerrain;
-    public void Dispose(){
+    public void DiscardFrame() {
+        Hits.Clear();
         backdrop?.Dispose();trailLayer?.Dispose();backdrop=trailLayer=null;cachedCount=0;
+        wholeTrail=false;
+        foreach(var band in bands){band.Image?.Dispose();band.Image=null;}
+    }
+    public void Dispose(){
+        DiscardFrame();
         miniTrail?.Dispose();miniTrail=null;
-        foreach(var band in bands)band.Dispose();
+        foreach(var band in bands)band.Ink.Dispose();
     }
     public MapArt(World w,Trail trail,Route route,bool mini,MapViewState view=null) {
         World=w;Trail=trail;Route=route;Mini=mini;
@@ -112,14 +121,16 @@ sealed class MapArt : IDisposable {
     public PointF Screen(V p)=>new PointF(Size.Width*.5f+(p.X-Center.X)*Scale, Size.Height*.5f+(p.Y-Center.Y)*Scale);
     public V Position(Point p)=>new V((p.X-Size.Width*.5f)/Scale+Center.X,(p.Y-Size.Height*.5f)/Scale+Center.Y,FocusZ);
     bool Inside(PointF p,int margin=0)=>p.X>=-margin && p.Y>=-margin && p.X<=Size.Width+margin && p.Y<=Size.Height+margin;
-    public Landmark Hit(Point p) {
+    public Landmark Hit(Point p,bool spatial=false) {
+        var mouse=Ui.Units((PointF)p);
         Landmark selected=null;
         double best=double.MaxValue;
         foreach(var (pixel,mark) in Hits) {
-            double dx=pixel.X-p.X,dy=pixel.Y-p.Y;
+            double dx=pixel.X-mouse.X,dy=pixel.Y-mouse.Y;
             if(Math.Abs(dx)>=13 || Math.Abs(dy)>=13)continue;
             double distance=dx*dx+dy*dy;
-            if(distance>=best || !VisibleAt(mark.Point))continue;
+            // 3D hits already belong to the visible frame and have their own depth range.
+            if(distance>=best || (!spatial && !VisibleAt(mark.Point) && !LiftHint(mark,FloorZ,null)))continue;
             selected=mark;best=distance;
             if(best==0)break;
         }
@@ -151,7 +162,7 @@ sealed class MapArt : IDisposable {
         return true;
     }
     int CachedGround(Graphics g,bool cacheTrail) {
-        bool rangeChanged=lastLower!=Lower || lastUpper!=Upper || lastWater!=waterRange || lastTerrain!=Route.Terrain;
+        bool rangeChanged=lastUi!=Ui.Factor || lastLower!=Lower || lastUpper!=Upper || lastWater!=waterRange || lastTerrain!=Route.Terrain;
         bool floorChanged=rangeChanged || lastFloor!=FloorZ || lastMode!=LimitToFloor || lastWorld!=WorldView;
         var state=g.Save();
         try {
@@ -172,14 +183,14 @@ sealed class MapArt : IDisposable {
                 miniTrail?.Dispose();miniTrail=null;
             }
         } finally {g.Restore(state);}
-        lastScale=Scale;lastFloor=FloorZ;lastMode=LimitToFloor;lastWorld=WorldView;
+        lastUi=Ui.Factor;lastScale=Scale;lastFloor=FloorZ;lastMode=LimitToFloor;lastWorld=WorldView;
         lastLower=Lower;lastUpper=Upper;lastWater=waterRange;lastTerrain=Route.Terrain;
         return cacheTrail?cachedCount-1:0;
     }
     Point PrepareMini(bool floorChanged,bool redraw) {
-        if(miniTrail==null || miniTrail.Size!=Size) {
+        if(miniTrail==null || miniTrail.Size!=Size || miniTrail.Weight!=Ui.Factor) {
             miniTrail?.Dispose();
-            miniTrail=new TrailTiles(Size);
+            miniTrail=new TrailTiles(Size,Ui.Factor);
             redraw=true;
         }
         if(redraw || lastScale!=Scale) {
@@ -313,7 +324,7 @@ sealed class MapArt : IDisposable {
         g.SmoothingMode=SmoothingMode.None;
         foreach(var layer in layers)layer.Clear();
         float w=(Size.Width*.5f-inset)/Scale,h=(Size.Height*.5f-inset)/Scale;
-        bool detail=Scale>TerrainInk.DetailZoom;
+        bool detail=Zoom>TerrainInk.DetailZoom;
         float low=Lower,high=Upper,focus=FocusZ;
         float pad=2/Scale,xLimit=w+pad;
         float first=Center.Y+(Math.Max(inset,top)-Size.Height*.5f)/Scale-pad;
@@ -365,7 +376,7 @@ sealed class MapArt : IDisposable {
         int Shade(Face f,int k)=>f.Material==Surface.DeepWater?TerrainInk.Depth(f.Center.Z-focus,LimitToFloor):k;
         // Keep distant regions legible in the world view without changing which floor is on top.
         int shadeLimit=FloorZ<low || FloorZ>high?32:
-            WorldView?(int)Math.Min(TerrainInk.Steps,32*Math.Max(1,Math.Pow(Scale,4))):TerrainInk.Steps;
+            WorldView?(int)Math.Min(TerrainInk.Steps,32*Math.Max(1,Math.Pow(Zoom,4))):TerrainInk.Steps;
         using(var transform=g.Transform) {
             terrain.Begin(this,transform.Elements[0],top,shadeLimit);
             if(!Mini) {
@@ -410,7 +421,7 @@ sealed class MapArt : IDisposable {
     }
     bool Lines(Graphics g,IReadOnlyList<V> points,bool route,int start=0,int inset=0,Terrain3D scene=null) {
         if(points.Count-start<2)return false;
-        using var pens=new LinePens(route);
+        using var pens=new LinePens(route,Ui.Factor);
         return ProjectLines(points,route,start,inset,true,(path,faded)=>pens.Draw(g,path,faded),scene);
     }
     // Tile boundaries must not split the runs used for simplification or restart dotted lines.
@@ -458,9 +469,9 @@ sealed class MapArt : IDisposable {
     void RecentTrail(Graphics g,int now,Terrain3D scene=null) {
         if(Trail.Recent.Count<2)return;
         float floor=scene==null?FloorZ:Stack.Height;
-        using(var outline=new Pen(Ink,4))
-        using(var line=new Pen(Green,2.1f))
-        using(var ghost=new Pen(Green,1.5f){DashStyle=DashStyle.Dot}) {
+        using(var outline=new Pen(Ink,4*Ui.Factor))
+        using(var line=new Pen(Green,2.1f*Ui.Factor))
+        using(var ghost=new Pen(Green,1.5f*Ui.Factor){DashStyle=DashStyle.Dot}) {
             line.StartCap=line.EndCap=LineCap.Round;
             for(int i=1;i<Trail.Recent.Count;i++) {
                 var (a,tick)=Trail.Recent[i-1];
@@ -547,20 +558,21 @@ sealed class MapArt : IDisposable {
     }
     bool PlaceLabel(Graphics g,PointF p,string title,Color color,int gap=0) {
         var size=g.MeasureString(title,Bold);
+        var viewport=UiSize;
         foreach(int offset in LabelOffsets) {
             float y=p.Y+offset+Math.Sign(offset)*gap;
             var rect=new RectangleF(p.X-size.Width*.5f-6,y-size.Height*.5f-3,size.Width+12,size.Height+6);
-            if(rect.Left<0 || rect.Right>Size.Width || rect.Top<0 || rect.Bottom>Size.Height || OverlapsLabel(rect))continue;
+            if(rect.Left<0 || rect.Right>viewport.Width || rect.Top<0 || rect.Bottom>viewport.Height || OverlapsLabel(rect))continue;
             Text(g,title,p.X,y,color,Bold,true,size);labels.Add(rect);
             return true;
         }
         return false;
     }
     void DrawPassage(Graphics g,Passage door) {
-        var a=Screen(door.From.Point);
-        var b=Screen(door.To.Point);
-        if(!Inside(b) || !VisibleAt(door.To.Point))return;
-        bool both=Inside(a) && VisibleAt(door.From.Point);
+        var a=Ui.Units(Screen(door.From.Point));
+        var b=Ui.Units(Screen(door.To.Point));
+        if(!InsideUi(b) || !VisibleAt(door.To.Point))return;
+        bool both=InsideUi(a) && VisibleAt(door.From.Point);
         using(var outline=new Pen(Ink,5))
         using(var ring=new Pen(Purple,2.5f)) {
             void Mark(PointF p,string title) {
@@ -582,15 +594,52 @@ sealed class MapArt : IDisposable {
         try {
             if(Trail.Available && Trail.Keep)Lines(g,Trail.Samples,false,scene:scene);
             else RecentTrail(g,Environment.TickCount,scene);
-            Marks(g,scene,player);
-            scene.DrawRoute(g,Route,player,Mini);
+            var state=g.Save();
+            Ui.Apply(g);Marks(g,scene,player);
+            g.Restore(state);
+            scene.DrawRoute(g,Route,player,Mini,Ui.Factor);
+            if(Route.PartialStart is V start) {
+                state=g.Save();
+                Ui.Apply(g);DrawPartialStart(g,start,scene);
+                g.Restore(state);
+            }
         } finally {if(!Mini)Size=flatSize;}
+    }
+    // Terrain and paths use native pixels. Project labels and hit targets into the
+    // same logical coordinates as the depth panel before checking for overlaps.
+    bool InsideUi(PointF p,int margin=0)=>p.X>=-margin && p.Y>=-margin &&
+        p.X<=Size.Width/Ui.Factor+margin && p.Y<=Size.Height/Ui.Factor+margin;
+    bool LiftHint(Landmark m,float floor,Terrain3D scene) {
+        const int radius=12,maxDrop=45;
+        if(m.Kind!=Kind.Lift || Math.Abs(m.Point.Z-floor)>maxDrop)return false;
+        if(scene!=null) {
+            if(!scene.LocalRange || scene.Visible(m.Point))return false;
+        } else if(WorldView || LimitToFloor || Depth?.Automatic==false ||
+            World.Water.Ceiling(floor)==float.MaxValue || VisibleAt(m.Point))return false;
+        var delta=m.Point-Player.Point;
+        return delta.X*delta.X+delta.Y*delta.Y<=radius*radius;
+    }
+    void DrawPartialStart(Graphics g,V start,Terrain3D scene=null) {
+        if(scene==null?!VisibleAt(start):!scene.Visible(start))return;
+        var p=Ui.Units(scene==null?Screen(start):scene.Screen(start));
+        if(!InsideUi(p,6))return;
+        float r=Mini?4:6;
+        using(var fill=new SolidBrush(Ink))
+        using(var pen=new Pen(Gold,2)) {
+            g.FillRectangle(fill,p.X-r-2,p.Y-r-2,2*r+4,2*r+4);
+            g.DrawRectangle(pen,p.X-r,p.Y-r,2*r,2*r);
+        }
+        if(!Mini) {
+            float dz=start.Z-Stack.Height;
+            var height=Math.Abs(dz)>Floors.SameFloor?$" {(dz>0?"↑":"↓")}{Math.Abs(dz):F0}m":"";
+            PlaceLabel(g,p,"路线起点"+height,Gold);
+        }
     }
     void Marks(Graphics g,Terrain3D scene=null,V feet=default) {
         const float MiniLootHeightLimit=100;
         Hits.Clear();labels.Clear();areas.Clear();
-        var player=scene==null?Screen(Player.Point):scene.Screen(feet);
-        float scale=scene?.Scale??Scale,floor=scene==null?FloorZ:feet.Z;
+        var player=Ui.Units(scene==null?Screen(Player.Point):scene.Screen(feet));
+        float scale=(scene?.Scale??Scale)/Ui.Factor,floor=scene==null?FloorZ:feet.Z;
         labels.Add(new RectangleF(player.X-17,player.Y-17,34,34));
         if(!Mini && (scene!=null || Depth!=null))labels.Add((scene?.Range??Depth).Bounds);
         Landmark nearby=null;
@@ -614,12 +663,16 @@ sealed class MapArt : IDisposable {
         if(Trail.Available)foreach(var pin in Trail.Pins)Add(pin);
         if(scene==null && PassagePreview!=null)DrawPassage(g,PassagePreview);
         void Add(Landmark m) {
-            if(scene!=null && !scene.Visible(m.Point))return;
-            var p=scene==null?Screen(m.Point):scene.Screen(m.Point);
-            if(!Inside(p,5) || (scene==null && !VisibleAt(m.Point)))return;
+            var at=m.Point;
+            bool lift=LiftHint(m,floor,scene);
+            // Draw the lift at the current landing, keeping its actual height for the label.
+            if(lift)at.Z=floor;
+            if(scene!=null && !scene.Visible(at))return;
+            var p=Ui.Units(scene==null?Screen(at):scene.Screen(at));
+            if(!InsideUi(p,5) || (scene==null && !VisibleAt(at)))return;
             float distance=Math.Abs(m.Point.Z-focus);
             if(Mini && distance>MiniLootHeightLimit && m.IsLoot)return;
-            if(scene==null && !WorldView && distance>Floors.Headroom && m.Kind!=Kind.Pin) {
+            if(scene==null && !WorldView && !lift && distance>Floors.Headroom && m.Kind!=Kind.Pin) {
                 var surface=Route.SurfaceAt(new V(m.Point.X,m.Point.Y,focus),LimitToFloor,Lower,Upper);
                 if(surface!=null && Math.Abs(surface.Center.Z-focus)+4<distance)return;
             }
@@ -641,6 +694,10 @@ sealed class MapArt : IDisposable {
             bool container=m.Kind==Kind.Chest || m.Kind==Kind.Secret;
             bool showName=m.Kind==Kind.Npc?scale>=3 && dz>=-45:m.Kind==Kind.Item && itemDetails;
             var arrow=dz>2.5f?"↑":dz< -2.5f?"↓":"";
+            if(arrow!="" && LiftHint(m,floor,scene)) {
+                PlaceLabel(g,p,(Mini?"":"升降机 ")+arrow+Math.Abs(dz).ToString("F0")+" m",White);
+                continue;
+            }
             if(!Mini && (landmark || container || showName)) {
                 string t=m.Kind==Kind.Secret && m.Contents!=null?"暗格":(detail ? m.Name : m.Area)??m.Name;
                 bool areaLabel=!detail && !string.IsNullOrEmpty(m.Area);
@@ -679,7 +736,7 @@ sealed class MapArt : IDisposable {
         }
     }
     void Arrow(Graphics g) {
-        var pos=Screen(Player.Point);if(!Inside(pos,25))return;
+        var pos=Ui.Units(Screen(Player.Point));if(!InsideUi(pos,25))return;
         var state=g.Save();
         g.TranslateTransform(pos.X,pos.Y);g.RotateTransform(Player.Yaw);
         var arrow=new[]{new PointF(0,-15),new PointF(10,11),new PointF(0,6),new PointF(-10,11)};
@@ -693,7 +750,7 @@ sealed class MapArt : IDisposable {
     }
     static readonly Font North=new Font("Georgia",14,FontStyle.Bold,GraphicsUnit.Pixel);
     internal void Dial(Graphics g) {
-        float c=Size.Width*.5f;
+        float c=Size.Width*.5f/Ui.Factor;
         var bronze=Color.FromArgb(159,128,78);
         using(var dark=new Pen(Ink,7))
         using(var rim=new Pen(bronze,1.6f))
@@ -724,7 +781,7 @@ sealed class MapArt : IDisposable {
 
             string area=World.AreaAt(Player.Point);
             var size=g.MeasureString(area,Bold);
-            float y=Size.Height-32, w=size.Width*.5f+6;
+            float y=Size.Height/Ui.Factor-32, w=size.Width*.5f+6;
             var plate=new[]{new PointF(c-w-9,y),new PointF(c-w,y-12),new PointF(c+w,y-12),
                 new PointF(c+w+9,y),new PointF(c+w,y+12),new PointF(c-w,y+12)};
             g.FillPolygon(black,plate);
@@ -732,10 +789,10 @@ sealed class MapArt : IDisposable {
             Text(g,area,c,y,White,Bold,measured:size);
         }
     }
-    public void Draw(Graphics g,Size size) {
+    public void Draw(Graphics g,Size size,bool cache=true) {
         TilesPainted=0;
         Size=size;int start=0;
-        if(Mini)miniLow=Route.WaterBelow(new V(Player.Point.X,Player.Point.Y,FloorZ));
+        if(Mini)miniRange=Route.AutoRange(new V(Player.Point.X,Player.Point.Y,FloorZ));
         // Changing either world-view handle must not put the ocean over the underground map.
         waterRange=WorldView?(float.MaxValue,float.MinValue):
             World.Water.Range(Lower,Upper,FloorZ,Mini || Depth==null || Depth.Automatic,Center);
@@ -745,7 +802,7 @@ sealed class MapArt : IDisposable {
             // WinForms double buffering can report IsIdentity=false for an identity matrix.
             var m=transform.Elements;
             float factor=Mini?2:1;
-            if(m[0]==factor && m[3]==factor && m[1]==0 && m[2]==0 && m[4]==0 && m[5]==0)start=CachedGround(g,dense);
+            if(cache && m[0]==factor && m[3]==factor && m[1]==0 && m[2]==0 && m[4]==0 && m[5]==0)start=CachedGround(g,dense);
             else Ground(g,bands[0],0,0,Size.Height);
         }
         g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
@@ -754,10 +811,15 @@ sealed class MapArt : IDisposable {
             Lines(g,Trail.Samples,false,start);
             g.SmoothingMode=SmoothingMode.AntiAlias;
         }else RecentTrail(g,Environment.TickCount);
-        Lines(g,Route.Path,true);Marks(g);
+        Lines(g,Route.Path,true);
+        var state=g.Save();
+        Ui.Apply(g);
+        Marks(g);
+        if(Route.PartialStart is V partial)DrawPartialStart(g,partial);
+        var viewport=UiSize;
         if(Route.Goal.HasValue && VisibleAt(Route.Goal.Value)) {
-            var target=Screen(Route.Goal.Value);
-            float cx=size.Width*.5f,cy=size.Height*.5f,dx=target.X-cx,dy=target.Y-cy;
+            var target=Ui.Units(Screen(Route.Goal.Value));
+            float cx=viewport.Width*.5f,cy=viewport.Height*.5f,dx=target.X-cx,dy=target.Y-cy;
             double len=Math.Sqrt(dx*dx+dy*dy);
             if(Mini && len>cx-24)target=new PointF((float)(cx+dx*(cx-24)/len),(float)(cy+dy*(cx-24)/len));
             using(var pen=new Pen(Gold,2)) {
@@ -768,14 +830,16 @@ sealed class MapArt : IDisposable {
         Arrow(g);
         if(Mini)Dial(g);
         else {
-            float span=Scale>9?10:Scale>4?20:Scale>1.8?50:Scale>.7f?100:200;
-            float x=28,y=size.Height-23;
+            float zoom=Zoom;
+            float span=zoom>9?10:zoom>4?20:zoom>1.8?50:zoom>.7f?100:200;
+            float x=28,y=viewport.Height-23;
             using(var pen=new Pen(White,2)) {
-                g.DrawLines(pen,new[]{new PointF(x,y-6),new PointF(x,y),new PointF(x+span*Scale,y),new PointF(x+span*Scale,y-6)});
+                g.DrawLines(pen,new[]{new PointF(x,y-6),new PointF(x,y),new PointF(x+span*zoom,y),new PointF(x+span*zoom,y-6)});
             }
-            Text(g,span+" m",x+span*Scale*.5f,y-18,White,Caption,true);
+            Text(g,span+" m",x+span*zoom*.5f,y-18,White,Caption,true);
             if(Depth!=null)Depth.Draw(g,Stack.Height,WorldView);
         }
+        g.Restore(state);
     }
 }
 }

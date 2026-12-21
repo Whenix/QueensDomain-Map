@@ -59,10 +59,12 @@ sealed class WaterMap {
     }
     // Keep the island out of deep underground views without clipping neighbouring galleries.
     public float Ceiling(float z)=>z+Floors.Headroom<seaMax.Z?(float)Math.Floor(seaMax.Z):float.MaxValue;
+    public bool AboveOcean(V p)=>p.X>=seaMin.X && p.X<=seaMax.X && p.Y>=seaMin.Y && p.Y<=seaMax.Y &&
+        AutoTop(p.Z,p)>=seaMax.Z;
     public float Below(V p,Route route) {
-        float top=AutoTop(p.Z,p);
-        if(p.X>=seaMin.X && p.X<=seaMax.X && p.Y>=seaMin.Y && p.Y<=seaMax.Y && top>=seaMax.Z)
+        if(AboveOcean(p))
             return (float)Math.Floor(seaMax.Z-(Paving(p.X,p.Y)?PavingDepth:Shallow));
+        float top=AutoTop(p.Z,p);
         var here=ColumnAt(p,float.MinValue,top);
         if(here.level==float.MinValue)return here.level;
         float bottom=(float)Math.Floor(here.bottom);

@@ -34,14 +34,14 @@ sealed class DepthRange {
     public void Track(Vector3 point) {
         anchor=point;
         if(!Automatic || Dragging)return;
-        float bottom=route.WaterBelow(point);
-        Low=(int)Math.Max(Min,Math.Min(Max-1,bottom));
-        High=(int)Math.Max(Low+1,Math.Min(Max,route.World.Water.Ceiling(point.Z)));
+        var range=route.AutoRange(point);
+        Low=(int)Math.Max(Min,Math.Min(Max-1,range.low));
+        High=(int)Math.Max(Low+1,Math.Min(Max,range.high));
     }
-    public void Follow3D(Vector3 player,float ceiling) {
+    public void Follow3D(Vector3 player,float bottom,float ceiling) {
         anchor=player;
         if(!Automatic || Dragging)return;
-        Low=Math.Max(Min,Math.Min(Max-1,(int)Math.Floor(player.Z-Terrain3D.Below)));
+        Low=Math.Max(Min,Math.Min(Max-1,(int)Math.Floor(bottom)));
         High=(int)Math.Max(Low+1,Math.Min(Max,Math.Floor(ceiling)));
     }
     public void NudgeTop(float floor,int direction) {
@@ -51,6 +51,11 @@ sealed class DepthRange {
             direction=Math.Min(direction,start-High);
         }
         Adjust(Part.Upper,Low,High,direction);
+    }
+    public bool IncludeLanding(float height) {
+        if(!Automatic || Dragging || High>=height || High==Max)return false;
+        High=Math.Min(Max,(int)Math.Ceiling(height));
+        return true;
     }
     public void Reset(){End();Automatic=true;wheelRemainder=0;Track(anchor);}
     public void ShowAll(){End();Automatic=false;wheelRemainder=0;Low=Min;High=Max;}
