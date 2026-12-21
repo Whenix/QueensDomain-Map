@@ -7,10 +7,10 @@ using System.Drawing.Imaging;
 namespace QueensMap {
 sealed class LinePens : IDisposable {
     readonly Pen outline,line,ghost;
-    public LinePens(bool route) {
-        outline=new Pen(Color.FromArgb(179,MapArt.Ink),route?5:4);
-        line=new Pen(route?MapArt.Gold:MapArt.Green,route?2.7f:2.1f);
-        ghost=new Pen(route?MapArt.Gold:Color.FromArgb(140,MapArt.Green),1.5f){DashStyle=DashStyle.Dot};
+    public LinePens(bool route,float weight) {
+        outline=new Pen(Color.FromArgb(179,MapArt.Ink),(route?5:4)*weight);
+        line=new Pen(route?MapArt.Gold:MapArt.Green,(route?2.7f:2.1f)*weight);
+        ghost=new Pen(route?MapArt.Gold:Color.FromArgb(140,MapArt.Green),1.5f*weight){DashStyle=DashStyle.Dot};
         line.StartCap=line.EndCap=LineCap.Round;
         outline.LineJoin=line.LineJoin=LineJoin.Round;
     }
@@ -23,13 +23,13 @@ sealed class LinePens : IDisposable {
 
 // The viewport overlaps at most four tiles. Keep the original stroke order across all of them.
 sealed class TrailTiles : IDisposable {
-    const int Padding=8;
+    public readonly float Weight;
     public readonly Size Size;
     Rectangle view;
     readonly List<(Point origin,Bitmap image)> missing=new List<(Point,Bitmap)>(4);
     readonly List<(RectangleF bounds,PointF[] path,bool faded)> strokes=new List<(RectangleF,PointF[],bool)>();
     readonly List<(Point? origin,Bitmap image)> tiles=new List<(Point?,Bitmap)>(4);
-    public TrailTiles(Size size){Size=size;}
+    public TrailTiles(Size size,float weight){Size=size;Weight=weight;}
     public void Dispose() {
         foreach(var tile in tiles)tile.image.Dispose();
         tiles.Clear();
@@ -45,7 +45,8 @@ sealed class TrailTiles : IDisposable {
             top=Math.Min(top,p.Y);bottom=Math.Max(bottom,p.Y);
         }
         // Include the pen width and joins when a centreline misses a tile.
-        strokes.Add((RectangleF.FromLTRB(left-Padding,top-Padding,right+Padding,bottom+Padding),path,faded));
+        float padding=8*Weight;
+        strokes.Add((RectangleF.FromLTRB(left-padding,top-padding,right+padding,bottom+padding),path,faded));
     }
     // Path coordinates are logical pixels. Tile origins and scrolling use the 2x bitmap grid.
     public int Plan(int dx,int dy) {
@@ -76,7 +77,7 @@ sealed class TrailTiles : IDisposable {
         var (p,image)=missing[i];
         var area=new RectangleF(p.X*.5f,p.Y*.5f,Size.Width,Size.Height);
         using var ink=Graphics.FromImage(image);
-        using var pens=new LinePens(false);
+        using var pens=new LinePens(false,Weight);
         ink.Clear(Color.Transparent);
         ink.TranslateTransform(-p.X,-p.Y);
         ink.ScaleTransform(2,2);

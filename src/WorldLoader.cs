@@ -318,12 +318,17 @@ sealed partial class WorldLoader {
                 _=>ItemGroup.None
             };
         }
+        bool Flag(int i,string key) {
+            int p=Field(i,key,"BoolProperty");
+            return p>=0 && body[p+24]!=0;
+        }
         // Some doors persist the switches instead of the wall. Export order varies by level.
         Dictionary<int,List<string>> WallActivators() {
             var links=new Dictionary<int,List<string>>();
             if(!ids.ContainsKey("ActivatableMode"))return links;
             for(int i=1;i<=count;i++) {
                 string field=Name(I(header,Obj(i))) switch {
+                    "ActivationTrigger_C" when Flag(i,"OnlyOnce") && Flag(i,"OnlyOnceActivatesOnLoad")=>"ActivationTargets",
                     "DaggerButton_DamageTarget_C" or "DamageTarget_BP_C"=>"ActivationTargets",
                     "AquaLever_00_C" or "MausoLever_00_C" or "SecretWall_C" or
                     "Jigeki_Rune_BP_C" or "Puwema_Rune_BP_C" or "SipehaRune_BP_C" or "Wodaso_Rune_BP_C"=>"ActivatableTargets",
@@ -407,9 +412,8 @@ sealed partial class WorldLoader {
                 if(point.Kind==Kind.Item){if(point.Id!=null)loose[i]=point;continue;}
                 if(point.IsLoot) {
                     if(point.Kind==Kind.Secret && activators.TryGetValue(i,out var switches)) {
-                        int mode=Field(i,"ActivatableMode","BoolProperty");
                         int required=Field(i,"ActivationCountRequirement","IntProperty");
-                        if(mode>=0 && body[mode+24]!=0 && switches.Count==(required<0?1:BodyInt(required+25)))
+                        if(Flag(i,"ActivatableMode") && switches.Count==(required<0?1:BodyInt(required+25)))
                             point.Activators=switches;
                     }
                     int q=Field(i,point.Kind==Kind.Chest?"ActorsToActivateOnOpen":"ActivatableTargets","ArrayProperty");

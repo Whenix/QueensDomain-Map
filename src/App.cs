@@ -62,6 +62,8 @@ sealed class Overlay:Form {
         if(rect.Height<300) {if(Visible)Hide();return;}
         int side=Math.Max(207,(int)(rect.Height*.22f)), margin=rect.Height/120;
         var box=new Rectangle(rect.Right-side-margin,rect.Top+margin,side,side);
+        var ui=new UiScale(rect.Size);
+        if(Art.Ui.Factor!=ui.Factor){Art.Ui=ui;redraw=true;}
         if(Bounds!=box) {
             Bounds=box;
             using(var path=new GraphicsPath()) {
@@ -119,6 +121,7 @@ sealed class Overlay:Form {
 
 sealed class Canvas:Control {
     public readonly MapArt Art;
+    UiScale Ui=>Art.Ui;
     public Action<string> Hint;
     public Action<V> Pin;
     enum Frame { Player, Manual, Floor, World }
@@ -136,12 +139,13 @@ sealed class Canvas:Control {
     public Canvas(MapArt art){
         Art=art;BackColor=Sea;DoubleBuffered=true;ResizeRedraw=true;Dock=DockStyle.Fill;Cursor=Cursors.Cross;
         Art.Depth=new DepthRange(art.Route);
-        Art.Depth.Layout(ClientSize);
+        Art.Depth.Layout(Ui.Units(ClientSize));
     }
     protected override void OnResize(EventArgs e) {
         base.OnResize(e);
-        Art?.Depth?.Layout(ClientSize);
+        Art?.Depth?.Layout(Ui.Units(ClientSize));
         if(WholeMap && Width>0 && Height>0)FitWorld();
+        else if(Overview && Width>0 && Height>0)ShowFloor();
     }
     protected override void OnPaint(PaintEventArgs e) {
         if(Art.Player!=null && ClientSize.Width>0 && ClientSize.Height>0)Art.Draw(e.Graphics,ClientSize);
@@ -150,7 +154,7 @@ sealed class Canvas:Control {
         Art.PassagePreview=null;
         Art.WorldView=false;
         mode=track?Frame.Player:Frame.Manual;landmark=track?(V?)null:position;
-        Art.Center=position;Art.FloorZ=position.Z;Art.Scale=zoom;
+        Art.Center=position;Art.FloorZ=position.Z;Art.Zoom=zoom;
         Art.Depth.Track(position);
         Art.Depth.Reset();
         Invalidate();
@@ -162,8 +166,8 @@ sealed class Canvas:Control {
         if(Art.WorldView)Art.Depth.Reset();
         Art.WorldView=false;
         framedFrom=FloorAnchor;
-        var frame=Floors.Frame(Art.Route,framedFrom,Art.ThisFloorOnly,ClientSize);
-        Art.Center=frame.center;Art.Scale=frame.zoom;
+        var frame=Floors.Frame(Art.Route,framedFrom,Art.ThisFloorOnly,Ui.Units(ClientSize));
+        Art.Center=frame.center;Art.Zoom=frame.zoom;
         mode=Frame.Floor;Invalidate();
     }
     public void ShowWorld() {
@@ -179,9 +183,9 @@ sealed class Canvas:Control {
     // Resizing and reopening only reframe the map. Keep any range chosen after the button press.
     public void FitWorld() {
         int width=Math.Max(1,Art.Depth.Bounds.Left);
-        var frame=Floors.WorldFrame(Art.World,Art.FloorZ,new Size(width,Height));
-        Art.Center=frame.center+new V((Width-width)/(2*frame.zoom),0,0);
-        Art.Scale=frame.zoom;
+        var frame=Floors.WorldFrame(Art.World,Art.FloorZ,new Size(width,Ui.Units(Height)));
+        Art.Zoom=frame.zoom;
+        Art.Center=frame.center+new V((Width-Ui.Px(width))/(2*Art.Scale),0,0);
         Invalidate();
     }
     public void TrackFloor(float height) {
@@ -193,13 +197,14 @@ sealed class Canvas:Control {
         if(Follow){Art.Center=Art.Player.Point;return;}
         if(Math.Abs(framedFrom.Z-height)<=2.5f && V.DistanceSquared(framedFrom,FloorAnchor)<=900)return;
         if(Overview) {if(Visible)ShowFloor();}
-        else if(!held){mode=Frame.Player;Art.Center=FloorAnchor;Art.Scale=HomeZoom;Invalidate();}
+        else if(!held){mode=Frame.Player;Art.Center=FloorAnchor;Art.Zoom=HomeZoom;Invalidate();}
     }
     protected override void OnMouseDown(MouseEventArgs e) {
-        if(Art.Depth.Bounds.Contains(e.Location)) {
+        var point=Ui.Units(e.Location);
+        if(Art.Depth.Bounds.Contains(point)) {
             Focus();held=false;moved=true;
             if(e.Button==MouseButtons.Left) {
-                Art.Depth.Begin(e.Location);Art.Depth.Layout(ClientSize);
+                Art.Depth.Begin(point);Art.Depth.Layout(Ui.Units(ClientSize));
                 Capture=Art.Depth.Dragging;
                 Invalidate();
             }
@@ -213,16 +218,16 @@ sealed class Canvas:Control {
     }
     protected override void OnMouseMove(MouseEventArgs e) {
         if(Art.Depth.Dragging) {
-            Art.Depth.Move(e.Y);Cursor=Cursors.SizeNS;Invalidate();return;
+            Art.Depth.Move(Ui.Units(e.Location).Y);Cursor=Cursors.SizeNS;Invalidate();return;
         }
         if(held) {
             int dx=e.X-origin.X,dy=e.Y-origin.Y;
-            if(Math.Abs(dx)+Math.Abs(dy)<4 && !moved)return;
+            if(Math.Abs(dx)+Math.Abs(dy)<Ui.Px(4) && !moved)return;
             if(!moved)framedFrom=FloorAnchor;
             moved=true;mode=Frame.Manual;Cursor=Cursors.SizeAll;Art.Center=initial-new V(dx/Art.Scale,dy/Art.Scale,0);Invalidate();
             return;
         }
-        if(Art.Depth.Bounds.Contains(e.Location)) {
+        if(Art.Depth.Bounds.Contains(Ui.Units(e.Location))) {
             Cursor=Cursors.Hand;
             Hint(Art.Depth.Collapsed?"点击展开查看深度。":
                 Art.WorldView?"当前为全游戏地图，深度条筛选地形和地标。点“回到位置”或“本层全图”查看水面。":
@@ -253,9 +258,10 @@ sealed class Canvas:Control {
         Hint(door==null?"两侧入口通往不同的回廊。":"传送落点  ·  "+door.To.Name+"     缩小地图可查看两端，点“回到位置”返回角色所在处");
     }
     protected override void OnMouseUp(MouseEventArgs e) {
-        if(Art.Depth.Dragging) {Art.Depth.Move(e.Y);Art.Depth.End();Invalidate();}
+        var point=Ui.Units(e.Location);
+        if(Art.Depth.Dragging) {Art.Depth.Move(point.Y);Art.Depth.End();Invalidate();}
         Capture=false;held=false;Cursor=Cursors.Cross;
-        if(moved || Art.Player==null || Art.Depth.Bounds.Contains(e.Location))return;
+        if(moved || Art.Player==null || Art.Depth.Bounds.Contains(point))return;
         if(e.Button==MouseButtons.Right) Art.Route.Set(null);
         else if(e.Button==MouseButtons.Left) {
             if(ModifierKeys==Keys.Shift && Art.Hit(e.Location) is Landmark mark && mark.Kind==Kind.Passage) {
@@ -270,14 +276,15 @@ sealed class Canvas:Control {
         Hint(null);Invalidate();
     }
     protected override void OnMouseWheel(MouseEventArgs e) {
-        if(Art.Depth.Dragging || Art.Depth.Bounds.Contains(e.Location)) {
-            Art.Depth.Wheel(e.Location,e.Delta);Invalidate();return;
+        var mouse=Ui.Units(e.Location);
+        if(Art.Depth.Dragging || Art.Depth.Bounds.Contains(mouse)) {
+            Art.Depth.Wheel(mouse,e.Delta);Invalidate();return;
         }
         var point=Art.Position(e.Location);
-        float zoom=Math.Max(.12f,Math.Min(50,Art.Scale*(float)Math.Pow(1.24,e.Delta/120.0)));
-        if(zoom==Art.Scale)return;
+        float zoom=Math.Max(.12f,Math.Min(50,Art.Zoom*(float)Math.Pow(1.24,e.Delta/120.0)));
+        if(zoom==Art.Zoom)return;
         if(!Follow){framedFrom=FloorAnchor;mode=Frame.Manual;}
-        Art.Scale=zoom;
+        Art.Zoom=zoom;
         if(!Follow || !Art.Live)Art.Center+=point-Art.Position(e.Location);
         Invalidate();
     }
@@ -288,18 +295,25 @@ sealed class Explorer:Form {
     [DllImport("user32.dll")]static extern bool RegisterHotKey(IntPtr h,int id,int flags,int key);
     [DllImport("user32.dll")]static extern bool UnregisterHotKey(IntPtr h,int id);
     [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr handle);
-    const int MapHotkeyId=1;
+    const int MapHotkeyId=1,MiniHotkeyId=2,NoRepeat=0x4000;
     bool menu;
     bool keysOn,anyFailed,alternateMapKey;
+    readonly MiniShortcut shortcut;
+    readonly Button shortcutButton;
+    bool choosingKey,miniKeyOn,miniConflict;
+    string keyHint;
     readonly Game game=new Game();
     readonly Receiver receiver=new Receiver();
     readonly LootFeed lootFeed;
     readonly World world;
     readonly Trail trail;
     readonly Route route;
+    readonly DepthRange spatialDepth;
+    bool showPassages=true;
     readonly Canvas map;
     readonly Panel bar;
     VoxelView volume;
+    bool large3D,mini3D;
     Control ActiveMap=>(Control)volume??map;
     readonly MapArt large,mini;
     readonly Overlay overlay;
@@ -316,6 +330,8 @@ sealed class Explorer:Form {
     string hover;
     bool updateMini,updateLarge;
     const int Rail=267;
+    UiScale Ui=>large.Ui;
+    readonly Action layoutControls;
     internal static Button MapButton(string text,int x,int y,int width) {
         var button=new Button {FlatStyle=FlatStyle.Flat,Text=text,Location=new Point(x,y),Size=new Size(width,36),
             ForeColor=White,BackColor=Color.FromArgb(39,55,54),Cursor=Cursors.Hand,TabStop=false};
@@ -332,6 +348,7 @@ sealed class Explorer:Form {
         session=new MapSession(trail,lootFeed);
         view=new MapViewState(session.State);
         route=new Route(w);
+        spatialDepth=new DepthRange(route);
         large=new MapArt(w,trail,route,false,view);mini=new MapArt(w,trail,route,true,view);
         overlay=new Overlay(mini);
         Text="女王魔域   /   QueensMap";BackColor=Sea;ForeColor=White;
@@ -362,6 +379,7 @@ sealed class Explorer:Form {
         var heading=LabelAt("女王魔域",15,43,White,25,true);
         heading.Paint+=(o,e)=>{
             var g=e.Graphics;
+            Ui.Apply(g);
             g.SmoothingMode=SmoothingMode.AntiAlias;
             g.TranslateTransform(210,21);
             using(var pen=new Pen(Color.FromArgb(148,129,88)))
@@ -388,12 +406,12 @@ sealed class Explorer:Form {
         LabelAt("地标定位",202,24,Gold,13,true);
         var spatial=MapButton("3D 地图",0,0,132);
         spatial.ForeColor=Gold;spatial.FlatAppearance.BorderColor=Gold;
-        spatial.Click+=(o,e)=>ShowVolume(true);
+        spatial.Click+=(o,e)=>SelectView(true);
         map.Controls.Add(spatial);
         void Place3D() {
-            int bottom=map.Height-16-spatial.Height;
-            int right=map.Width-16;
-            if(bottom<16+452+8)right-=spatial.Width+8;
+            int bottom=map.Height-Ui.Px(16)-spatial.Height;
+            int right=map.Width-Ui.Px(16);
+            if(bottom<Ui.Px(16+452+8))right-=spatial.Width+Ui.Px(8);
             spatial.Location=new Point(Math.Max(0,right-spatial.Width),Math.Max(0,bottom));
         }
         map.Resize+=(o,e)=>Place3D();
@@ -404,7 +422,7 @@ sealed class Explorer:Form {
             if(e.Index<0)return;
             bool active=(e.State&DrawItemState.Selected)!=0;
             using(var bg=new SolidBrush(active?Color.FromArgb(54,75,70):Ink))e.Graphics.FillRectangle(bg,e.Bounds);
-            var text=Rectangle.Inflate(e.Bounds,-6,0);
+            var text=Rectangle.Inflate(e.Bounds,-Ui.Px(6),0);
             TextRenderer.DrawText(e.Graphics,locations.Items[e.Index].ToString(),Font,text,active?Gold:White,
                 TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
         };
@@ -436,12 +454,32 @@ sealed class Explorer:Form {
         view.MiniNoSpoilers=prefs.MiniNoSpoilers;
         var noSpoilers=new CheckBox{Name="MiniNoSpoilers",Text="小地图不剧透",Location=new Point(keep.Left,keep.Bottom),
             Size=keep.Size,Checked=view.MiniNoSpoilers,ForeColor=White,FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand};
+        // WinForms scales the label but keeps the native check glyph at the desktop DPI.
+        void DrawOption(object sender,PaintEventArgs e) {
+            if(Ui.Factor<=1)return;
+            var option=(CheckBox)sender;
+            var g=e.Graphics;
+            g.Clear(option.BackColor);
+            int side=Ui.Px(16),y=(option.Height-side)/2;
+            using(var fill=new SolidBrush(option.Checked?Green:Color.FromArgb(123,165,164)))
+                g.FillRectangle(fill,0,y,side,side);
+            g.DrawRectangle(Pens.White,0,y,side,side);
+            if(option.Checked) {
+                g.SmoothingMode=SmoothingMode.AntiAlias;
+                using(var pen=new Pen(Ink,2*Ui.Factor))g.DrawLines(pen,new[]{
+                    new Point(Ui.Px(3),y+Ui.Px(8)),new Point(Ui.Px(7),y+Ui.Px(12)),new Point(Ui.Px(14),y+Ui.Px(4))});
+            }
+            var label=new Rectangle(Ui.Px(20),0,option.Width-Ui.Px(20),option.Height);
+            TextRenderer.DrawText(g,option.Text,option.Font,label,option.ForeColor,TextFormatFlags.Left|TextFormatFlags.VerticalCenter);
+            if(option.Focused)ControlPaint.DrawFocusRectangle(g,label,White,option.BackColor);
+        }
+        keep.Paint+=DrawOption;noSpoilers.Paint+=DrawOption;
         noSpoilers.MouseEnter+=(o,e)=>map.Hint("小地图隐藏 NPC、宝箱、暗格和散落物品。大地图仍按下方筛选显示。");
         noSpoilers.MouseLeave+=(o,e)=>map.Hint(null);
         bar.Controls.Add(noSpoilers);
         int toggleTop=noSpoilers.Bottom+7;
         var filters=new Panel{Name="LootFilters",Location=new Point(0,toggleTop+43),Size=new Size(Rail-18,147),Visible=false};
-        var actions=new Panel{Location=filters.Location,Size=new Size(Rail-18,234)};
+        var actions=new Panel{Location=filters.Location,Size=new Size(Rail-18,326)};
         bar.Controls.AddRange(new Control[]{filters,actions});
         void SaveFilters() {
             preferenceWarning=prefs.Save()?null:"无法保存物品提示偏好，本次选择仍然有效。";
@@ -452,7 +490,7 @@ sealed class Explorer:Form {
         toggle.Name="ToggleLoot";
         void ToggleLoot() {
             if(!prefs.Confirmed) {
-                using(var prompt=new LootPrompt())
+                using(var prompt=new LootPrompt(Ui))
                     if(prompt.ShowDialog(this)!=DialogResult.OK)return;
                 prefs.Confirmed=true;
             }
@@ -495,10 +533,11 @@ sealed class Explorer:Form {
             chip.Paint+=(o,e)=>{
                 bool on=(view.Items&group)==group;
                 var color=on?ItemIcons.ColorOf(group):Muted;
-                float center=chip.Width*.5f;
+                Ui.Apply(e.Graphics);
+                float center=chip.Width*.5f/Ui.Factor;
                 if(on) {
                     e.Graphics.Clear(Color.FromArgb(53,77,71));
-                    using(var b=new SolidBrush(color))e.Graphics.FillRectangle(b,0,chip.Height-2,chip.Width,2);
+                    using(var b=new SolidBrush(color))e.Graphics.FillRectangle(b,0,chip.Height/Ui.Factor-2,center*2,2);
                 }
                 ItemIcons.Draw(e.Graphics,group,center,15,23,color);
                 MapArt.Text(e.Graphics,label,center,37,on?White:Muted,MapArt.Tiny);
@@ -519,38 +558,90 @@ sealed class Explorer:Form {
         var legend=LabelAt("",206,28,Muted,13);
         legend.Paint+=(o,e)=>{
             var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+            var state=g.Save();Ui.Apply(g);
             Symbol(g,Kind.Crystal,true,11,14,7);Symbol(g,Kind.Gate,true,82,14,7);Symbol(g,Kind.Passage,true,165,14,7);
-            TextRenderer.DrawText(g,"晶石碑",legend.Font,new Point(24,5),CrystalBlue);
-            TextRenderer.DrawText(g,"飞翼祭坛",legend.Font,new Point(94,5),Jade);
-            TextRenderer.DrawText(g,"回廊",legend.Font,new Point(178,5),Purple);
+            g.Restore(state);
+            TextRenderer.DrawText(g,"晶石碑",legend.Font,new Point(Ui.Px(24),Ui.Px(5)),CrystalBlue);
+            TextRenderer.DrawText(g,"飞翼祭坛",legend.Font,new Point(Ui.Px(94),Ui.Px(5)),Jade);
+            TextRenderer.DrawText(g,"回廊",legend.Font,new Point(Ui.Px(178),Ui.Px(5)),Purple);
+        };
+        shortcut=new MiniShortcut(trail.DirectoryPath);
+        LabelAt("小地图快捷键",245,25,Gold,13,true);
+        LabelAt("切换 2D / 3D",275,36,White,13).Width=106;
+        shortcutButton=Btn(shortcut.Caption,126,275,72,()=>ChooseKey(!choosingKey));
+        shortcutButton.Name="MiniShortcut";shortcutButton.ForeColor=Gold;
+        shortcutButton.MouseEnter+=(o,e)=>map.Hint("点击后按下新键。快捷键只在游戏中显示小地图时生效。");
+        shortcutButton.MouseLeave+=(o,e)=>map.Hint(null);
+        shortcutButton.Leave+=(o,e)=>ChooseKey(false);
+        Btn("重置",203,275,45,()=>BindKey(MiniShortcut.Default)).Font=viewFont;
+        // Always resize from the original bounds. Scaling the previous layout drifts
+        // by a few pixels each time the player switches between 1440p and 4K.
+        var normal=Font;
+        var small=credit.Font;
+        var controls=new[]{bar,filters,actions}.SelectMany(p=>p.Controls.Cast<Control>())
+            .Select(c=>(control:c,bounds:c.Bounds,font:c.Font)).ToArray();
+        layoutControls=()=>{
+            bar.AutoScrollPosition=Point.Empty;
+            bar.SuspendLayout();
+            Ui.SetFont(this,normal);
+            Ui.SetFont(credit,small);
+            bar.Width=Ui.Px(Rail);footer.Height=Ui.Px(41);
+            credit.Width=Ui.Px(120);credit.Padding=new Padding(0,0,Ui.Px(14),0);
+            status.Padding=new Padding(Ui.Px(15),0,Ui.Px(6),0);
+            foreach(var (control,b,font) in controls) {
+                if(font!=normal)Ui.SetFont(control,font);
+                control.SetBounds(Ui.Px(b.X),Ui.Px(b.Y),Ui.Px(b.Right)-Ui.Px(b.X),Ui.Px(b.Bottom)-Ui.Px(b.Y));
+            }
+            locations.ItemHeight=Ui.Px(25);locations.DropDownWidth=Ui.Px(330);
+            actions.Top=prefs.Enabled?filters.Bottom:filters.Top;
+            bar.ResumeLayout(true);
+            spatial.Size=new Size(Ui.Px(132),Ui.Px(36));Place3D();
         };
         Sync();
         view.Player=new Pose(3871,-1723,145,0);
         ground=view.Player.Point.Z-.9f;
         Home();
         timer.Tick+=(o,e)=>Tick();
-        KeyDown+=(o,e)=>{if(e.KeyCode==Keys.Escape){e.SuppressKeyPress=true;Fold(true);}};
-        FormClosed+=(o,e)=>{timer.Stop();KeysActive(false);volume?.Scene.Dispose();overlay.Close();large.Dispose();lootFeed.Dispose();session.Finish(receiver.Read());};
+        KeyDown+=(o,e)=>{
+            if(choosingKey) {
+                e.SuppressKeyPress=true;
+                if(e.KeyCode==Keys.Escape)ChooseKey(false);
+                else BindKey(e.KeyData);
+            } else if(e.KeyCode==Keys.Escape){e.SuppressKeyPress=true;Fold(true);}
+        };
+        FormClosed+=(o,e)=>{timer.Stop();KeysActive(false);MiniKeyActive(false);volume?.Scene.Dispose();overlay.Close();large.Dispose();lootFeed.Dispose();session.Finish(receiver.Read());};
     }
     public void Start() {var window=Handle;receiver.Start();timer.Start();Tick();}
     void Fold(bool focus) {
+        ChooseKey(false);
         Hide();updateMini=true;
         if(volume!=null) {
-            overlay.Scene=volume.Scene;
+            if(mini3D)overlay.Scene=volume.Scene;
             ShowVolume(false);
         }
         if(focus && game.Window!=IntPtr.Zero)SetForegroundWindow(game.Window);
+    }
+    Terrain3D NewScene()=>new Terrain3D(route,spatialDepth,showPassages);
+    void ReleaseScene(Terrain3D scene) {
+        showPassages=scene.ShowPassages;
+        scene.Dispose();
+    }
+    // A map button selects both views. Reopening M must not undo a subsequent
+    // mini-only shortcut, even when the large scene has been released.
+    void SelectView(bool show3D) {
+        large3D=mini3D=show3D;
+        ShowVolume(show3D);
     }
     void ShowVolume(bool show) {
         if(show==(volume!=null))return;
         SuspendLayout();
         if(show) {
             map.Hide();bar.Hide();
-            volume=new VoxelView(large,overlay.Scene??new Terrain3D(route),()=>ShowVolume(false),()=>Fold(true));
+            volume=new VoxelView(large,overlay.Scene??NewScene(),()=>SelectView(false),()=>Fold(true));
             overlay.Scene=null;
             Controls.Add(volume);volume.BringToFront();
         } else {
-            if(overlay.Scene!=volume.Scene)volume.Scene.Dispose();
+            if(overlay.Scene!=volume.Scene)ReleaseScene(volume.Scene);
             volume.Dispose();volume=null;
             large.Hits.Clear();
             bar.Show();map.Show();
@@ -560,17 +651,33 @@ sealed class Explorer:Form {
         if(Visible)ActiveMap.Focus();
         Message();
     }
+    internal void FitWindow(Rectangle area) {
+        var next=new UiScale(area.Size);
+        area.Inflate(-area.Width/24,-area.Height/24);
+        if(Bounds==area && next.Factor==Ui.Factor)return;
+        SuspendLayout();
+        if(next.Factor!=Ui.Factor) {
+            float zoom=large.Zoom;
+            large.Ui=next;
+            large.Zoom=zoom;
+            large.Hits.Clear();
+            layoutControls();
+        }
+        Bounds=area;
+        ResumeLayout(true);
+        Invalidate(true);
+    }
     void Expand() {
         if(Visible){Fold(true);return;}
         if(game.Window==IntPtr.Zero || !view.Live || menu)return;
         var area=Overlay.Viewport(game.Window);
         if(area.Height<300)return;
-        area.Inflate(-area.Width/24,-area.Height/24);
-        overlay.Hide();Bounds=area;
+        MiniKeyActive(false);overlay.Hide();FitWindow(area);
         if(map.Preview)Home();
         else if(map.Follow)map.TrackFloor(ground);
         else if(map.Overview)map.ShowFloor();
         else if(map.WholeMap)map.FitWorld();
+        if(large3D)ShowVolume(true);
         Show();SetForegroundWindow(Handle);Activate();ActiveMap.Focus();
     }
     void Stats() {
@@ -598,17 +705,56 @@ sealed class Explorer:Form {
             status.Text=session.Warning??"左键平移    右键旋转    滚轮缩放    Shift + 滚轮调整上限    Esc 收起";
             return;
         }
-        status.Text=hover??session.Warning??preferenceWarning??(route.Goal.HasValue?route.Status:alternateMapKey?"M 被占用，请用 Alt + M 展开或收起地图。":anyFailed?"部分快捷键被占用，可使用侧栏按钮":
+        status.Text=keyHint??hover??session.Warning??preferenceWarning??(miniConflict?"小地图快捷键被占用，请在左侧重新设置。":route.Goal.HasValue?route.Status:alternateMapKey?"M 被占用，请用 Alt + M 展开或收起地图。":anyFailed?"部分快捷键被占用，可使用侧栏按钮":
              world.Limits==MapLimit.None?"":"部分游戏资源无法读取，已保留可用图层。详情见 status.log。");
     }
     void KeysActive(bool active) {
         if(active==keysOn)return;keysOn=active;anyFailed=false;alternateMapKey=false;
         if(!active){UnregisterHotKey(Handle,MapHotkeyId);return;}
-        const int noRepeat=0x4000,alt=0x0001;
-        anyFailed=!RegisterHotKey(Handle,MapHotkeyId,noRepeat,(int)Keys.M);
-        if(anyFailed)alternateMapKey=RegisterHotKey(Handle,MapHotkeyId,noRepeat|alt,(int)Keys.M);
+        const int alt=0x0001;
+        anyFailed=!RegisterHotKey(Handle,MapHotkeyId,NoRepeat,(int)Keys.M);
+        if(anyFailed)alternateMapKey=RegisterHotKey(Handle,MapHotkeyId,NoRepeat|alt,(int)Keys.M);
     }
+    void ChooseKey(bool start) {
+        if(start)KeysActive(false);
+        choosingKey=start;
+        shortcutButton.Text=start?"请按键":shortcut.Caption;
+        keyHint=start?"按一个字母、数字、标点或 F1 至 F11。M 用于大地图，Esc 取消。":null;
+        Message();
+    }
+    void BindKey(Keys key) {
+        if(MiniShortcut.Name(key)==null) {
+            keyHint="请换一个单键。M 用于大地图，Esc 取消。";
+        } else if(!RegisterHotKey(Handle,MiniHotkeyId,NoRepeat,(int)key)) {
+            keyHint="这个键已被占用，请换一个。";
+        } else {
+            UnregisterHotKey(Handle,MiniHotkeyId);
+            if(shortcut.Save(key)){miniConflict=false;ChooseKey(false);return;}
+            keyHint="快捷键未能保存，已保留原设置。";
+        }
+        Message();
+    }
+    void MiniKeyActive(bool active) {
+        if(active==miniKeyOn)return;
+        miniKeyOn=active;
+        if(active)miniConflict=!RegisterHotKey(Handle,MiniHotkeyId,NoRepeat,(int)shortcut.Key);
+        else if(!miniConflict)UnregisterHotKey(Handle,MiniHotkeyId);
+    }
+    void ToggleMini() {
+        mini3D=overlay.Scene==null;
+        if(mini3D)overlay.Scene=NewScene();
+        else {ReleaseScene(overlay.Scene);overlay.Scene=null;}
+        updateMini=true;
+        overlay.Invalidate();
+    }
+    bool MenuOpen(Pose live)=>live==null || (live.Menu && !Hud.InPlay(game.Window,live.Save.slot==null));
     protected override void WndProc(ref Message msg) {
+        if(msg.Msg==0x312 && msg.WParam==(IntPtr)MiniHotkeyId) {
+            if(miniKeyOn && !miniConflict && !Visible && overlay.Visible && !menu && game.Window!=IntPtr.Zero &&
+               GetForegroundWindow()==game.Window && !MenuOpen(receiver.Read()))
+                ToggleMini();
+            return;
+        }
         if(msg.Msg==0x312 && msg.WParam==(IntPtr)MapHotkeyId){
             var active=GetForegroundWindow();
             if(active!=Handle && active!=game.Window)return;
@@ -620,6 +766,10 @@ sealed class Explorer:Form {
     void Tick() {
         if(ticks%15==0) {
             game.Refresh();
+            if(Visible && game.Window!=IntPtr.Zero) {
+                var area=Overlay.Viewport(game.Window);
+                if(area.Height>=300)FitWindow(area);
+            }
             int pid=game.Process?.Id??0;
             if(receiver.GamePid!=pid) {
                 if(pid==0)session.Finish(view.Player);else session.End();
@@ -632,16 +782,15 @@ sealed class Explorer:Form {
         if(Visible && !onGame && active!=Handle && active!=IntPtr.Zero && !locations.DroppedDown &&
            !(Control.FromHandle(active) is LootPrompt)) Fold(false);
         Pose live=game.Window!=IntPtr.Zero?receiver.Read():null;
-        if(onGame && !Visible)menu=live==null || (live.Menu && !Hud.InPlay(game.Window,live.Save.slot==null));
-        KeysActive((onGame && live!=null && !menu) || (Visible && active==Handle));
+        if(onGame && !Visible)menu=MenuOpen(live);
+        KeysActive(!choosingKey && ((onGame && live!=null && !menu) || (Visible && active==Handle)));
         Pose p=live??view.Player;
         bool changed=view.Live!=(live!=null) || p.Point!=view.Player.Point || p.Yaw!=view.Player.Yaw;
         var disk=session.State.Disk;
         updateMini|=session.Update(live,Environment.TickCount,!menu && !Visible,Visible,ticks%40==0);
         if(session.Restarted) {
             route.Set(null);view.Stack.Reset();hover=null;
-            volume?.ResetView();
-            overlay.Scene?.Range.Reset();
+            if(volume!=null)volume.ResetView();else spatialDepth.Reset();
             large.Hits.Clear();mini.Hits.Clear();
         }
         if(live!=null)changed|=route.SetTerrain(live.Dekanima);
@@ -675,13 +824,14 @@ sealed class Explorer:Form {
         }
         if(volume!=null && volume.Scene.Ready)volume.Invalidate();
         overlay.UpdateView(game.Window,onGame && !menu && !Visible,changed||updateMini || overlay.Scene?.Ready==true);
+        MiniKeyActive(overlay.Visible && onGame && !menu && !Visible && live!=null);
         Report(onGame,live);
         updateMini=false;ticks++;
     }
     string previous;
     void Report(bool gameFocused,Pose player) {
         string identity=player==null?"offline":player.Save.slot==null?"legacy":player.Save.slot<0?"unknown":"known";
-        string state=$"connected={player!=null} gameFocus={gameFocused} paused={player?.Menu==true} mini={overlay.Visible} map={Visible} keyConflict={anyFailed} lootSync={session.State.Connected} slot={identity} save={session.Issue} bound={session.State.Disk!=null} mapLimits={world.Limits} dekanima={route.Terrain!=null}";
+        string state=$"connected={player!=null} gameFocus={gameFocused} paused={player?.Menu==true} mini={overlay.Visible} map={Visible} keyConflict={anyFailed} miniKeyConflict={miniConflict} lootSync={session.State.Connected} slot={identity} save={session.Issue} bound={session.State.Disk!=null} mapLimits={world.Limits} dekanima={route.Terrain!=null}";
         if(state==previous && !overlay.TimingsReady)return;
         string timings=overlay.TakeTimings();
         try {

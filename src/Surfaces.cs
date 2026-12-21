@@ -131,9 +131,17 @@ sealed partial class WorldLoader {
                 if(!water && mesh.IndexOf("swamp",StringComparison.OrdinalIgnoreCase)<0) {
                     // A prop with missing transform data must not interrupt water or event loading.
                     try {
-                        if(Ref(root,"AttachParent")!=0 || Vector(root,"RelativeScale3D",V.One)!=V.One ||
-                           Vector(root,"RelativeRotation")!=V.Zero)continue;
+                        if(Vector(root,"RelativeScale3D",V.One)!=V.One || Vector(root,"RelativeRotation")!=V.Zero)continue;
                         var location=Vector(root,"RelativeLocation");
+                        int parent=Ref(root,"AttachParent");
+                        if(parent!=0) {
+                            // Both kitchen scenes attach the same world-space room to a
+                            // translated root. Their offsets cancel, including the ceiling.
+                            if(parent<1 || parent>count || Ref(parent,"AttachParent")!=0 ||
+                               Vector(parent,"RelativeScale3D",V.One)!=V.One || Vector(parent,"RelativeRotation")!=V.Zero)continue;
+                            location+=Vector(parent,"RelativeLocation");
+                            if(location!=V.Zero)continue;
+                        }
                         var offset=Project(location.X,location.Y,location.Z);
                         if(offset.LengthSquared()<16000000 && (offset==V.Zero || !terrain.ContainsKey(mesh)))terrain[mesh]=offset;
                     } catch(Exception e) when(ResourceError(e)) {}

@@ -22,8 +22,9 @@ sealed class Terrain3D:IDisposable {
     public int FaceLimit=>Hardware?360000:200000;
     public readonly DepthRange Range;
     public string GraphicsError {get;private set;}
-    public Terrain3D(Route route) {
-        Range=new DepthRange(route);
+    public Terrain3D(Route route,DepthRange range=null,bool showPassages=true) {
+        Range=range??new DepthRange(route);
+        ShowPassages=showPassages;
         try {gpu=GpuTerrain.Create();}
         catch(Exception e) when(GraphicsFailure(e)) {GraphicsError=e.Message;}
     }
@@ -46,7 +47,7 @@ sealed class Terrain3D:IDisposable {
     public bool Loading=>pending!=null;
     public int Count=>faces?.Count??0;
     bool dirty=true;
-    public bool ShowPassages {get;private set;}=true;
+    public bool ShowPassages {get;private set;}
     public void TogglePassages() {ShowPassages=!ShowPassages;dirty=true;}
 
     // Release a large buffer when folding back to the mini.
@@ -142,8 +143,10 @@ sealed class Terrain3D:IDisposable {
             float z=WaterMap.Height(player,t.A,t.B,t.C);
             if(z>player.Z+1.65f && z<=player.Z+36 && z<roof)roof=z;
         }
-        // Keep stairs and raised landings visible under a high ceiling.
-        if(roof<float.PositiveInfinity)roof=Math.Min(player.Z+7,roof-.6f);
+        // In a room the near wall can hide the floor even after the ceiling is
+        // removed. Keep the current storey open and leave taller galleries intact.
+        if(roof<float.PositiveInfinity)
+            roof=Math.Min(player.Z+(roof-player.Z<=7?Floors.SameFloor:7),roof-.6f);
         return roof;
     }
     static readonly V Light=V.Normalize(new V(-.55f,-.36f,1));
@@ -191,11 +194,11 @@ sealed class Terrain3D:IDisposable {
         int x=(int)p.X,y=(int)p.Y;
         return (uint)x<width && (uint)y<height && depth[y*width+x]>p.Z+bias+1.2f;
     }
-    public void DrawRoute(Graphics g,Route route,V player,bool mini) {
+    public void DrawRoute(Graphics g,Route route,V player,bool mini,float ui) {
         var path=route.Path;
         if(!route.Goal.HasValue || path.Count<2)return;
-        using(var edge=new Pen(MapArt.Ink,mini?5:7){LineJoin=LineJoin.Round})
-        using(var line=new Pen(Color.FromArgb(255,202,77),mini?2.5f:3.5f){LineJoin=LineJoin.Round})
+        using(var edge=new Pen(MapArt.Ink,(mini?5:7)*ui){LineJoin=LineJoin.Round})
+        using(var line=new Pen(Color.FromArgb(255,202,77),(mini?2.5f:3.5f)*ui){LineJoin=LineJoin.Round})
         using(var visible=new GraphicsPath())
         using(var hidden=new GraphicsPath()) {
             GraphicsPath last=null;
@@ -221,7 +224,7 @@ sealed class Terrain3D:IDisposable {
             if(visible.PointCount>0){g.DrawPath(edge,visible);g.DrawPath(line,visible);}
             V goal=route.Goal.Value;
             if(Visible(goal)) {
-                var p=Screen(goal);int r=mini?6:9;
+                var p=Screen(goal);float r=(mini?6:9)*ui;
                 g.DrawEllipse(edge,p.X-r,p.Y-r,r*2,r*2);g.DrawEllipse(line,p.X-r,p.Y-r,r*2,r*2);
             }
         }
@@ -418,9 +421,30 @@ sealed class Terrain3D:IDisposable {
     public void Draw(Graphics g,Route route,Size size,V point,V horizontal,V vertical,float magnification,V player,int radius,bool mini=false,bool moving=false,bool only=false) {
         viewport=size;focus=point;zoom=magnification;
         bool auto=Range.Automatic || only;
-        radius=Prepare(route,focus,radius,auto?point.Z-Below:Range.Low,auto?point.Z+Above:Range.High);
-        if(Range.Automatic)Range.Follow3D(player,Roof(player));
-        float low=only?-Floors.SameFloor:auto?-Below:Range.Low-point.Z;
+        float floor=auto?point.Z-Below:Range.Low;
+        float readLow=floor;
+        if(!mini && !only) {
+            // The far corners at water level can lie well outside the circle at
+            // the player's feet. Include their horizontal displacement at this pitch.
+            float baseZ=route.WaterBelow(point);
+            // A reservoir hundreds of metres below an indoor floor belongs to a
+            // different level. Only the open sea is a reliable distant horizon.
+            if(!route.World.Water.AboveOcean(point))baseZ=Math.Max(baseZ,point.Z-radius);
+            baseZ=Math.Max(baseZ,Range.Min);
+            if(auto)floor=Math.Min(floor,baseZ);
+            float drop=Math.Max(0,point.Z-Math.Max(floor,baseZ));
+            float across=size.Width*.5f/zoom;
+            float halfHeight=size.Height*.5f/zoom;
+            float tilt=Math.Abs(vertical.Z),slope=V.Cross(horizontal,vertical).Z;
+            float along=(halfHeight+drop*tilt)/slope;
+            radius=Math.Min(MaxRadius,Math.Max(radius,(int)Math.Ceiling(Math.Sqrt(across*across+along*along))));
+            // At the back of the cylinder even the deepest visible point must
+            // project above the bottom edge. Skip lower, off-screen storeys.
+            readLow=tilt>0?Math.Max(floor,point.Z-(halfHeight+radius*slope)/tilt):floor;
+        }
+        radius=Prepare(route,focus,radius,readLow,auto?point.Z+Above:Range.High);
+        if(Range.Automatic)Range.Follow3D(player,floor,Roof(player));
+        float low=only?-Floors.SameFloor:floor-point.Z;
         float high=only?Floors.SameFloor:Range.High==Range.Max?float.PositiveInfinity:Range.High-point.Z;
         // Keep text, icons and routes sharp during a drag or while zooming
         // into a new mesh. The next completed frame restores the full detail.
