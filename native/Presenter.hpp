@@ -24,10 +24,12 @@ class Presenter {
     Object* library;
     Function* importTexture;
     Function* draw;
-    Object* upload(Object* hud,const std::vector<uint8_t>& bmp);
+    bool failed{};
+    Object* upload(Object* hud,const std::vector<uint8_t>& png);
 public:
     Presenter(Object* lib, Function* importer, Function* triangles);
     bool valid() const;
+    bool importFailed() const { return failed; }
     bool present(Object* hud,Object* canvas,int width,int height,const Surface& surface,uint64_t now);
 };
 }

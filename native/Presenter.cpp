@@ -56,16 +56,17 @@ bool Presenter::valid() const {
         importTexture->GetParmsSize()==sizeof(Import) && importTexture->GetReturnValueOffset()==offsetof(Import,result) &&
         draw && draw->GetParmsSize()==sizeof(Draw);
 }
-RC::Unreal::UObject* Presenter::upload(Object* hud,const std::vector<uint8_t>& bmp) {
-    const auto n=bmp.size();
+RC::Unreal::UObject* Presenter::upload(Object* hud,const std::vector<uint8_t>& png) {
+    const auto n=png.size();
     Import args{hud,static_cast<uint8_t*>(FMemory::Malloc(n,16)),int(n),int(n),nullptr};
     if (!args.buffer) return nullptr;
-    std::memcpy(args.buffer,bmp.data(),n);
+    std::memcpy(args.buffer,png.data(),n);
     library->ProcessEvent(importTexture,&args);
     return args.result;
 }
 
 bool Presenter::present(Object* hud,Object* canvas,int width,int height,const Surface& s,uint64_t now) {
+    failed=false;
     if (!s.visible || s.tiles.empty()) return false;
     // Textures are transient. Never root them or assume they survive the next GC.
     constexpr size_t MiB=1024*1024;
@@ -77,8 +78,8 @@ bool Presenter::present(Object* hud,Object* canvas,int width,int height,const Su
                      s.width!=cachedWidth || s.height!=cachedHeight;
     size_t changes=0,full=0;
     for (size_t i=0;i<s.tiles.size();++i) {
-        full+=s.tiles[i]->bmp.size();
-        if (!first && cache[i].tile!=s.tiles[i]) ++changes;
+        full+=s.tiles[i]->textureBytes();
+        if (!first && cache[i].tile && cache[i].tile!=s.tiles[i]) ++changes;
     }
     if (s.expanded && changes>3) lastMotion=now;
     const bool moving=s.expanded && !first && now-lastMotion<180;
@@ -99,7 +100,7 @@ bool Presenter::present(Object* hud,Object* canvas,int width,int height,const Su
         for (size_t i=0;i<s.tiles.size();++i) {
             if (cached(i)) continue;
             const auto& t=*s.tiles[i];
-            total+=usePreview(t) ? t.preview.size() : t.bmp.size();
+            total+=t.textureBytes(usePreview(t));
             if (total>limit) return false;
         }
     }
@@ -117,14 +118,14 @@ bool Presenter::present(Object* hud,Object* canvas,int width,int height,const Su
         auto texture=cached(i);
         if (!texture) {
             const bool preview=usePreview(*tile);
-            const auto& image=preview ? tile->preview : tile->bmp;
-            texture=upload(hud,image);
-            if (!texture) return false;
+            texture=upload(hud,preview ? tile->preview : tile->png);
+            if (!texture) { failed=true; return false; }
             entry.texture.emplace(texture);
             entry.tile=tile;
             entry.preview=preview;
-            allocated.push_back({*entry.texture,image.size()});
-            bytes+=image.size();
+            const auto size=tile->textureBytes(preview);
+            allocated.push_back({*entry.texture,size});
+            bytes+=size;
             lastUpload=now;
         }
         const int n=s.expanded ? 2 : 96;

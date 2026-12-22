@@ -2,6 +2,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
+#include <objbase.h>
+#include <wincodec.h>
+#include <wrl/client.h>
 #include "Worker.hpp"
 #include <algorithm>
 #include <cstring>
@@ -40,47 +43,74 @@ struct Core {
     ~Core() { close(handle); }
 };
 
-constexpr int header=sizeof(BITMAPFILEHEADER)+sizeof(BITMAPINFOHEADER);
-static_assert(header==54);
-void initBmp(std::vector<uint8_t>& bmp,int w,int h) {
-    const int bytes=w*h*4;
-    bmp.resize(header+bytes);
-    BITMAPFILEHEADER file{0x4d42,DWORD(header+bytes),0,0,header};
-    BITMAPINFOHEADER image{sizeof(BITMAPINFOHEADER),w,h,1,32,BI_RGB,DWORD(bytes)};
-    std::memcpy(bmp.data(),&file,sizeof(file));
-    std::memcpy(bmp.data()+sizeof(file),&image,sizeof(image));
+using Microsoft::WRL::ComPtr;
+void check(HRESULT hr) {
+    if (FAILED(hr)) throw std::runtime_error("Cannot encode map tile with WIC");
+}
+struct Apartment {
+    Apartment() { check(CoInitializeEx(nullptr,COINIT_MULTITHREADED)); }
+    ~Apartment() { CoUninitialize(); }
+};
+
+// UE4's texture importer expects 8 bits per channel. WIC writes a top-down
+// RGBA PNG directly to memory from the map core's BGRA rows.
+std::vector<uint8_t> encode(IWICImagingFactory* factory,int w,int h,std::vector<uint32_t>& pixels) {
+    ComPtr<IStream> stream;
+    check(CreateStreamOnHGlobal(nullptr,TRUE,&stream));
+    ComPtr<IWICBitmapEncoder> encoder;
+    check(factory->CreateEncoder(GUID_ContainerFormatPng,nullptr,&encoder));
+    check(encoder->Initialize(stream.Get(),WICBitmapEncoderNoCache));
+    ComPtr<IWICBitmapFrameEncode> frame;
+    check(encoder->CreateNewFrame(&frame,nullptr));
+    check(frame->Initialize(nullptr));
+    check(frame->SetSize(w,h));
+    auto format=GUID_WICPixelFormat32bppBGRA;
+    check(frame->SetPixelFormat(&format));
+    if (format!=GUID_WICPixelFormat32bppBGRA) throw std::runtime_error("Unsupported PNG pixel format");
+    check(frame->WritePixels(h,w*4,w*h*4,reinterpret_cast<BYTE*>(pixels.data())));
+    check(frame->Commit());
+    check(encoder->Commit());
+    STATSTG stat{};
+    check(stream->Stat(&stat,STATFLAG_NONAME));
+    check(stream->Seek({},STREAM_SEEK_SET,nullptr));
+    std::vector<uint8_t> png(stat.cbSize.LowPart);
+    ULONG read=0;
+    check(stream->Read(png.data(),stat.cbSize.LowPart,&read));
+    if (!read || read!=stat.cbSize.QuadPart) throw std::runtime_error("Incomplete map tile");
+    return png;
 }
 
-std::shared_ptr<const Tile> tile(const Reply& frame,int x,int y,int w,int h,
+std::shared_ptr<const Tile> tile(IWICImagingFactory* factory,const Reply& frame,int x,int y,int w,int h,
                                  const std::shared_ptr<const Tile>& old) {
-    auto row=[&](int i){return frame.pixels+(y+h-1-i)*frame.width+x;};
+    auto row=[&](int i){return frame.pixels+(y+i)*frame.width+x;};
     if (old && old->x==x && old->y==y && old->width==w && old->height==h) {
         int i=0;
-        while (i<h && !std::memcmp(old->bmp.data()+header+i*w*4,row(i),w*4)) ++i;
+        while (i<h && !std::memcmp(old->pixels.data()+i*w,row(i),w*4)) ++i;
         if (i==h) return old;
     }
     auto out=std::make_shared<Tile>();
     out->x=x; out->y=y; out->width=w; out->height=h;
-    initBmp(out->bmp,w,h);
-    for (int i=0;i<h;++i) std::memcpy(out->bmp.data()+header+i*w*4,row(i),w*4);
+    out->pixels.resize(w*h);
+    for (int i=0;i<h;++i) std::memcpy(out->pixels.data()+i*w,row(i),w*4);
+    out->png=encode(factory,w,h,out->pixels);
     // A moving camera can replace every tile. Prepare its lower-cost preview
     // here so downsampling never runs on the game thread.
     if (frame.expanded && w>=16 && h>=16) {
         const int sw=(w+3)/4, sh=(h+3)/4;
-        initBmp(out->preview,sw,sh);
+        std::vector<uint32_t> preview(sw*sh);
         for (int j=0;j<sh;++j) for (int i=0;i<sw;++i) {
             const int px=std::min(4*i+1,w-2), py=std::min(4*j+1,h-2);
             const auto* a=row(py)+px;
             const auto* b=row(py+1)+px;
             auto avg=[](unsigned c,unsigned d){return (c&d)+(((c^d)&0xfefefefeu)>>1);};
-            uint32_t color=avg(avg(a[0],a[1]),avg(b[0],b[1]));
-            std::memcpy(out->preview.data()+header+4*(j*sw+i),&color,4);
+            preview[j*sw+i]=avg(avg(a[0],a[1]),avg(b[0],b[1]));
         }
+        out->preview=encode(factory,sw,sh,preview);
     }
     return out;
 }
 
-void compose(Surface& surface,const Reply& frame) {
+void compose(IWICImagingFactory* factory,Surface& surface,const Reply& frame) {
     surface.shortcut=frame.shortcut;
     surface.visible=frame.visible!=0;
     surface.expanded=frame.expanded!=0;
@@ -93,7 +123,7 @@ void compose(Surface& surface,const Reply& frame) {
     size_t i=0;
     for (int y=0;y<frame.height;y+=side) for (int x=0;x<frame.width;x+=side) {
         if (i==surface.tiles.size()) surface.tiles.emplace_back();
-        surface.tiles[i]=tile(frame,x,y,std::min(side,frame.width-x),std::min(side,frame.height-y),surface.tiles[i]);
+        surface.tiles[i]=tile(factory,frame,x,y,std::min(side,frame.width-x),std::min(side,frame.height-y),surface.tiles[i]);
         ++i;
     }
     surface.tiles.resize(i);
@@ -124,6 +154,9 @@ std::shared_ptr<const Surface> Worker::update(const Sample& sample,const std::ve
 
 void Worker::run(const std::filesystem::path& pak) noexcept {
     try {
+        Apartment apartment;
+        ComPtr<IWICImagingFactory> factory;
+        check(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)));
         Core core(pak);
         Surface surface;
         std::vector<char> keyBytes(160*1024);
@@ -161,7 +194,7 @@ void Worker::run(const std::filesystem::path& pak) noexcept {
                 surface.keys=list;
                 surface.subscription=frame.subscription;
             }
-            compose(surface,frame);
+            compose(factory.Get(),surface,frame);
             surface.viewportWidth=s.width;
             surface.viewportHeight=s.height;
             surface.generation=s.generation;

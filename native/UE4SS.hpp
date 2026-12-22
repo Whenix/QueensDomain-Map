@@ -2,10 +2,14 @@
 
 #include <Mod/CppUserModBase.hpp>
 #include <UE4SSRuntime.hpp>
+#include <string_view>
 
 // Import only the public entry points used here. The experimental loader ships
 // without an import library. CMake pins the MSVC ABI to fc089fb5.
 static_assert(sizeof(RC::CppUserModBase) == 192);
+namespace RC::Output {
+RC_UE4SS_API void send(std::wstring_view);
+}
 namespace RC::Unreal {
 class UClass;
 class UFunction;

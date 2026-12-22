@@ -12,7 +12,11 @@ namespace qm {
 
 struct Tile {
     int x, y, width, height;
-    std::vector<uint8_t> bmp,preview;
+    std::vector<uint32_t> pixels;
+    std::vector<uint8_t> png,preview;
+    size_t textureBytes(bool reduced=false) const {
+        return reduced ? size_t((width+3)/4)*((height+3)/4)*4 : size_t(width)*height*4;
+    }
 };
 struct Surface {
     int width{}, height{}, shortcut{0xbc};

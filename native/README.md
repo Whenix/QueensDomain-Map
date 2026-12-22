@@ -1,6 +1,6 @@
 # QueensMapNative 游戏内地图
 
-开发版 `1.6.2-dev.3` 在游戏 HUD 上显示地图。UE4SS 加载 `main.dll`，它再从同一目录加载 `QueensMapCore.dll`。两个 DLL 必须配套使用。运行时无需启动 QueensMap.exe，也不需要地图的 Lua 脚本、命名管道或更新工具。
+开发版 `1.6.2-dev.4` 在游戏 HUD 上显示地图。UE4SS 加载 `main.dll`，它再从同一目录加载 `QueensMapCore.dll`。两个 DLL 必须配套使用。运行时无需启动 QueensMap.exe，也不需要地图的 Lua 脚本、命名管道或更新工具。
 
 ## 地图操作
 
@@ -56,7 +56,9 @@ cmake --build .cache/native
 
 ## 渲染和验证范围
 
-游戏线程在 [ReceiveDrawHUD](https://dev.epicgames.com/documentation/unreal-engine/API/Runtime/Engine/AHUD/ReceiveDrawHUD) 中采样角色和进度。后台线程使用 NativeAOT 编译的地图核心完成寻路和绘图，只把有变化的图块交给游戏线程。游戏线程通过 [RenderingLibrary](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/RenderingLibrary?application_version=4.27) 导入纹理，再用 [Canvas](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/Canvas?application_version=4.27) 绘制。
+游戏线程在 [ReceiveDrawHUD](https://dev.epicgames.com/documentation/unreal-engine/API/Runtime/Engine/AHUD/ReceiveDrawHUD) 中采样角色和进度。后台线程使用 NativeAOT 编译的地图核心完成寻路和绘图，将变化的图块在内存中编码为每通道 8 位的 PNG。游戏线程通过 [RenderingLibrary](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/RenderingLibrary?application_version=4.27) 导入纹理，再用 [Canvas](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/Canvas?application_version=4.27) 绘制。
+
+如果进入存档后仍没有小地图，可在 `ue4ss/UE4SS.log` 中搜索 `[QueensMapNative]`。`Player detected` 表示已检测到角色，`First HUD frame submitted` 表示首帧已经交给游戏绘制。出现 `PNG import failed` 时，地图会释放输入，半秒后重试。日志不包含位置、足迹、手动标记或偏好。
 
 大地图按窗口比例缩放，绘制分辨率最高为 1920 × 1080。连续拖动时会临时降低预览分辨率，停下后恢复清晰。若引擎迟迟没有回收旧纹理，地图会降低刷新频率，达到上限时可能暂时收起或隐藏，等回收后再恢复绘制。
 

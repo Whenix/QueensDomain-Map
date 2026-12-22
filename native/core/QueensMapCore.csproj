@@ -11,8 +11,8 @@
     <Product>QueensDomain-Map</Product>
     <Company>whenix</Company>
     <Copyright>Copyright (c) 2026 whenix</Copyright>
-    <Version>1.6.2-dev.3</Version>
-    <FileVersion>1.6.2.3</FileVersion>
+    <Version>1.6.2-dev.4</Version>
+    <FileVersion>1.6.2.4</FileVersion>
     <UseSystemResourceKeys>true</UseSystemResourceKeys>
   </PropertyGroup>
   <ItemGroup>

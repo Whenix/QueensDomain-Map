@@ -1,8 +1,8 @@
 #include <winver.h>
 
 1 VERSIONINFO
-FILEVERSION 1,6,2,3
-PRODUCTVERSION 1,6,2,3
+FILEVERSION 1,6,2,4
+PRODUCTVERSION 1,6,2,4
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_DLL
 FILEFLAGS VS_FF_PRERELEASE
@@ -13,12 +13,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "whenix"
             VALUE "FileDescription", "QueensMap native 2D / 3D HUD"
-            VALUE "FileVersion", "1.6.2.3"
+            VALUE "FileVersion", "1.6.2.4"
             VALUE "InternalName", "QueensMapNative"
             VALUE "LegalCopyright", "Copyright (c) 2026 whenix"
             VALUE "OriginalFilename", "main.dll"
             VALUE "ProductName", "QueensDomain-Map"
-            VALUE "ProductVersion", "1.6.2-dev.3"
+            VALUE "ProductVersion", "1.6.2-dev.4"
         END
     END
     BLOCK "VarFileInfo"

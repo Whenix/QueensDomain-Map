@@ -15,7 +15,8 @@ using namespace RC::Unreal;
 using namespace qm;
 
 void log(const wchar_t* message) noexcept {
-    OutputDebugStringW(message);
+    try { RC::Output::send(message); }
+    catch (...) { OutputDebugStringW(message); }
 }
 
 // The user can replace UE4SS after the mod was built. Check before calling
@@ -109,6 +110,8 @@ struct Session {
     Rotation rotation{};
     uint32_t subscription{};
     bool consent=false, accepting=false, cancelPending=false;
+    bool submitted=false, failedImport=false, stalled=false;
+    uint64_t retryAfter{},started{};
     std::atomic_bool disabled{};
 
     void render(UObject* hud,Size size) {
@@ -143,7 +146,11 @@ struct Session {
             sample.x=p.x; sample.y=p.y; sample.z=p.z; sample.yaw=rotation.yaw;
         }
         if (!worker && !pawn) return;
-        if (!worker) worker.emplace(pak);
+        if (!worker) {
+            worker.emplace(pak);
+            started=now;
+            log(L"[QueensMapNative] Player detected. Starting map worker.\n");
+        }
         const bool responsive=displayed && now-displayed->heartbeat<500 &&
             displayed->viewportWidth==size.width && displayed->viewportHeight==size.height;
         const auto& live=progress.sample(pawn,now,consent && responsive);
@@ -163,16 +170,33 @@ struct Session {
             cancelPending=false;
         }
         displayed=worker->update(sample,events,live.flags);
+        if (!stalled && !submitted && now-started>10000) {
+            stalled=true;
+            if (!canvas) log(L"[QueensMapNative] Waiting for the HUD canvas.\n");
+            else if (!active) log(L"[QueensMapNative] Map hidden while waiting for gameplay.\n");
+            else if (!responsive) log(L"[QueensMapNative] Waiting for the map worker to produce a frame.\n");
+        }
         accepting=active && displayed && displayed->generation==live.generation &&
                   displayed->viewportWidth==size.width && displayed->viewportHeight==size.height &&
                   GetTickCount64()-displayed->heartbeat<500;
-        if (accepting && displayed->visible &&
-            !ue.presenter.present(hud,canvas,size.width,size.height,*displayed,now)) {
-            accepting=false;
-            input.poll(0,0,false,false);
-            if (displayed->expanded)
-                worker->update(sample,{{InputEvent::Cancel}},live.flags);
+        if (!accepting || !displayed->visible) return;
+        if (now>=retryAfter && ue.presenter.present(hud,canvas,size.width,size.height,*displayed,now)) {
+            if (!submitted) log(L"[QueensMapNative] First HUD frame submitted.\n");
+            else if (failedImport) log(L"[QueensMapNative] Texture import recovered.\n");
+            submitted=true;
+            failedImport=false;
+            return;
         }
+        // A failed texture must not consume the player's input or be retried every game tick.
+        if (now>=retryAfter && ue.presenter.importFailed()) {
+            if (!failedImport) log(L"[QueensMapNative] PNG import failed. Retrying.\n");
+            failedImport=true;
+            retryAfter=now+500;
+        }
+        accepting=false;
+        input.poll(0,0,false,false);
+        if (displayed->expanded)
+            worker->update(sample,{{InputEvent::Cancel}},live.flags);
     }
 
     void event(UObject* hud,UFunction* fn,void* params) noexcept {
@@ -198,7 +222,7 @@ public:
     NativeMap() {
         ModName=L"QueensMapNative";
         ModAuthors=L"whenix";
-        ModVersion=L"1.6.2-dev.3";
+        ModVersion=L"1.6.2-dev.4";
         ModDescription=L"Queen's Domain native 2D / 3D HUD";
     }
     void on_unreal_init() override {
@@ -245,7 +269,7 @@ public:
 
 extern "C" __declspec(dllexport) RC::CppUserModBase* start_mod() {
     if (compatibleLoader()) return new NativeMap;
-    log(L"[QueensMapNative] Requires UE4SS fc089fb5.\n");
+    OutputDebugStringW(L"[QueensMapNative] Requires UE4SS fc089fb5.\n");
     return nullptr;
 }
 extern "C" __declspec(dllexport) void uninstall_mod(RC::CppUserModBase* mod) { delete mod; }
