@@ -6,41 +6,28 @@
 
 沿金线就能走到目标。遇到断路时，地图用**金色方框**标出目标一侧离你最近的起点，分别显示到方框的直线距离和沿金线的路程。走上任何一条通往目标的路，金线就会自动接回脚下。
 
-| 下载 | 适合谁 |
-| --- | --- |
-| **[全整合版 1.6.0](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.6.0/QueensMap-1.6.0.zip)**（约 149 MB） | 第一次安装，或不确定电脑上有没有装过运行库的玩家 |
-| **[仅插件版 1.6.0](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.6.0/QueensMap-1.6.0-Plugin.zip)**（约 155 KB） | 已装好 UE4SS 和运行库，或想给旧版补上更新工具的玩家 |
+[下载 QueensMap 1.6.1 手动安装包](https://github.com/Whenix/QueensDomain-Map/releases/download/v1.6.1/QueensMap-1.6.1-Manual.zip)
 
-两个安装包都带有 **一键安装.cmd** 和 **一键更新.cmd**，选一个下载即可。
-
-[更新日志](更新日志.md)　·　[安装和操作](使用说明.md)　·　[一键更新](#一键更新)　·　[技术架构](#技术架构)　·　[从源码构建](构建.md)
+[安装与更新](使用说明.md#手动安装) · [更新日志](更新日志.md) · [技术架构](#技术架构) · [从源码构建](构建.md)
 
 ![右上角小地图，金色箭头指示角色朝向](小地图预览.png)
 
 ## 安装
 
-1. 退出游戏，右键点击下载的 ZIP，选择“全部解压”。
-2. 首次使用全整合版时，打开“运行库”，依次安装两个程序。提示已安装就跳过。
-3. 双击 **一键安装.cmd**，确认游戏目录。如果没有自动找到，选择 Steam 里“管理” → “浏览本地文件”打开的目录。
-4. 启动游戏并读档，按 **M** 打开地图。
+请自行安装 [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS/releases)、[Visual C++ x64 运行库](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist) 和 [.NET Framework 4.8](https://dotnet.microsoft.com/zh-cn/download/dotnet-framework/net48)。已有的依赖可以跳过。
 
-安装程序会保留已有的 UE4SS 和其他模组。需要替换的文件会备份到游戏的 `Win64\QueensMap-backups`。
+### 手动安装
 
-也可以[手动安装](使用说明.md#手动安装)。如果系统询问文件覆盖，请自行做好文件备份。
+1. 退出游戏和 QueensMap，解压下载的 ZIP。
+2. 在 Steam 库里右键《女王魔域》，点“管理” → “浏览本地文件”，打开 `QueensDomain\Binaries\Win64`。
+3. 确认 UE4SS 已安装，且有 `ue4ss\Mods\shared\UEHelpers`。若已有其他加载器的 `dwmapi.dll`，先确认兼容性，避免覆盖。
+4. 把解压出的 `QueensMap` 文件夹复制到 `ue4ss\Mods`。若使用 `mods.txt`，在 `Keybinds` 行之前添加 `QueensMap : 1`，已有这一行就把值改为 1。
+
+### 更新旧版
+
+退出游戏和地图，先把旧版文件夹备份到 Mods 目录外。只替换 `QueensMap.exe` 和 `scripts\main.lua`，保留原有启用状态和配置。旧版下载目录里的安装和更新脚本可以删除。
 
 地图在本机运行，游戏过程中无需联网。模组不会改写游戏资源和游戏存档。
-
-## 一键更新
-
-旧安装包里找不到 **一键更新.cmd** 时，下载上面的仅插件版，右键点击 ZIP，选择“全部解压”。
-
-1. 退出游戏和 QueensMap，双击解压目录里的 **一键更新.cmd**。
-2. 确认游戏目录。路径正确就点“是”，点“否”可以手动选择。
-3. 看到“已更新到”或“已是最新版本”后，就可以启动游戏了。
-
-**保留解压后的文件夹。** 下次退出游戏后，直接双击里面的 **一键更新.cmd**。请把它和 `Install.ps1` 放在一起。
-
-脚本只在双击时连接 GitHub。发现新正式版后，它会下载仅插件版，校验通过后把旧文件备份到 `Win64\QueensMap-backups`，再更新地图程序和脚本。设置、足迹、标记和其他模组都会保留。
 
 ## 走过的路和隐藏提示
 
@@ -111,4 +98,4 @@ flowchart LR
 
 ## 许可与依赖
 
-QueensMap 采用 [MIT 许可证](LICENSE)。全整合版已附 [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS)、[.NET Framework 4.8](https://dotnet.microsoft.com/zh-cn/download/dotnet-framework/net48) 和 [Visual C++ x64 运行库](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist)，请自行安装游戏。
+QueensMap 采用 [MIT 许可证](LICENSE)。
