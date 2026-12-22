@@ -1,6 +1,10 @@
 using System;
 using System.IO;
+#if QUEENS_NATIVE
+using Control=QueensMap.MapSurface;
+#else
 using System.Windows.Forms;
+#endif
 using System.Linq;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -11,6 +15,9 @@ using Stopwatch=System.Diagnostics.Stopwatch;
 using static QueensMap.MapArt;
 namespace QueensMap {
 using V=Vector3;
+#if QUEENS_NATIVE
+static class Overlay { internal const int Radius=45; }
+#else
 static class App {
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [STAThread] static void Main(string[] args) {
@@ -118,6 +125,7 @@ sealed class Overlay:Form {
         base.Dispose(disposing);
     }
 }
+#endif
 
 sealed class Canvas:Control {
     public readonly MapArt Art;
@@ -137,7 +145,10 @@ sealed class Canvas:Control {
     Point origin;
     V initial;
     public Canvas(MapArt art){
-        Art=art;BackColor=Sea;DoubleBuffered=true;ResizeRedraw=true;Dock=DockStyle.Fill;Cursor=Cursors.Cross;
+        Art=art;Cursor=Cursors.Cross;
+#if !QUEENS_NATIVE
+        BackColor=Sea;DoubleBuffered=true;ResizeRedraw=true;Dock=DockStyle.Fill;
+#endif
         Art.Depth=new DepthRange(art.Route);
         Art.Depth.Layout(Ui.Units(ClientSize));
     }
@@ -160,6 +171,9 @@ sealed class Canvas:Control {
             Art.DiscardFrame();
             if(DrawFailed)return;
             paintFailures++;
+#if QUEENS_NATIVE
+            System.Diagnostics.Debug.WriteLine(error);
+#else
             try {
                 var file=new FileInfo(Path.Combine(Art.Trail.DirectoryPath,"render-error.log"));
                 using(var log=new StreamWriter(file.FullName,file.Exists && file.Length<65536)) {
@@ -167,6 +181,7 @@ sealed class Canvas:Control {
                     log.WriteLine(error);
                 }
             } catch(IOException){}catch(UnauthorizedAccessException){}
+#endif
             if(!DrawFailed)Invalidate();
         }
     }
@@ -308,6 +323,7 @@ sealed class Canvas:Control {
     }
 }
 
+#if !QUEENS_NATIVE
 sealed class Explorer:Form {
     [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]static extern bool RegisterHotKey(IntPtr h,int id,int flags,int key);
@@ -870,4 +886,5 @@ sealed class Explorer:Form {
         previous=state;
     }
 }
+#endif
 }

@@ -11,6 +11,9 @@ sealed class MapSession {
     readonly Func<IEnumerable<FileInfo>> files;
     readonly Trail trail;
     readonly LootFeed feed;
+#if QUEENS_NATIVE
+    public LootFeed Feed=>feed;
+#endif
     public readonly PlayerProgress State=new PlayerProgress();
     (uint generation,int? slot) identity;
     DateTime started;
@@ -18,14 +21,21 @@ sealed class MapSession {
     bool initial,active;
     int missed;
     Task<SaveScan> scan;
-    string legacy,writeWarning;
+    string warning;
+#if !QUEENS_NATIVE
+    string legacy;
+#endif
     public SaveIssue Issue {get;private set;}
     public bool Restarted {get;private set;}
     public string Warning {
         get {
-            if(writeWarning!=null)return writeWarning;
+            if(warning!=null)return warning;
             if(!active)return null;
+#if QUEENS_NATIVE
+            if(identity.slot==Pose.NoActiveSave)return "暂时无法读取当前存档，地图进度可能不完整。";
+#else
             if(identity.slot==Pose.NoActiveSave)return "暂时无法读取当前存档，足迹和标记单独保存。";
+#endif
             if(Issue==SaveIssue.Unsupported)return "无法识别存档格式。请检查游戏和模组版本，地图会保留已有记录。";
             if(Issue==SaveIssue.Unavailable)return "存档暂时无法读取，稍后自动重试。";
             if(State.Disk==null && identity.slot==Pose.UnknownSlot)return "游戏未提供槽号，等待本次保存后再匹配。";
@@ -42,18 +52,33 @@ sealed class MapSession {
         started=DateTime.UtcNow;
         origin=player.Point;identity=player.Save;
         initial=identity.slot!=Pose.UnknownSlot;
+#if !QUEENS_NATIVE
         OpenPending();
+#endif
     }
+#if QUEENS_NATIVE
+    public void Pin(Vector3 point) {
+        if(active)warning=trail.Pin(point)?null:"无法添加标记，请检查位置或移除已有标记。";
+    }
+#else
     void OpenPending() {
-        writeWarning=trail.Load("Pending-"+Guid.NewGuid().ToString("N"))?null:"无法保存上个存档的足迹，已暂停记录并等待重试。";
+        warning=trail.Load("Pending-"+Guid.NewGuid().ToString("N"))?null:"无法保存上个存档的足迹，已暂停记录并等待重试。";
     }
+#endif
     public void End() {
         // Dropping the task handle prevents a late result from binding the next session.
-        scan=null;active=false;missed=0;legacy=null;Issue=SaveIssue.None;
+        scan=null;active=false;missed=0;Issue=SaveIssue.None;
         State.Reset();
+#if QUEENS_NATIVE
+        warning=null;
+        trail.Reset();
+#else
+        legacy=null;
         trail.Pause();
         Flush();
+#endif
     }
+#if !QUEENS_NATIVE
     // A save immediately before quitting can arrive between polls. Never run this
     // catch-up on a PID or save switch, where the files could belong to a new player.
     public void Finish(Pose last) {
@@ -64,17 +89,18 @@ sealed class MapSession {
         End();
     }
     void Flush() {
-        writeWarning=trail.Save()?null:"无法写入足迹或标记，记录暂时保留在内存中。";
+        warning=trail.Save()?null:"无法写入足迹或标记，记录暂时保留在内存中。";
     }
     public void Pin(Vector3 point) {
         if(!active || !trail.Available)return;
-        writeWarning=trail.Pin(point)?null:"标记未能保存，请检查标记数量或本地记录文件。";
+        warning=trail.Pin(point)?null:"标记未能保存，请检查标记数量或本地记录文件。";
     }
     void Bind() {
         var disk=State.Disk;
         if(disk!=null && trail.Slot!=disk.Slot)
-            writeWarning=trail.Bind(disk.Slot,legacy)?null:"足迹合并失败，暂存记录已保留，稍后自动重试。";
+            warning=trail.Bind(disk.Slot,legacy)?null:"足迹合并失败，暂存记录已保留，稍后自动重试。";
     }
+#endif
     void Schedule(Vector3 position) {
         if(scan!=null || identity.slot==Pose.NoActiveSave)return;
         var disk=State.Disk;
@@ -90,8 +116,10 @@ sealed class MapSession {
         initial=false;
         if(result.Next==null)return;
         State.FromDisk(result.Next);
+#if !QUEENS_NATIVE
         legacy=result.Legacy;
         Bind();
+#endif
     }
     public bool Update(Pose player,int now,bool record,bool mapVisible,bool poll) {
         Restarted=false;
@@ -115,11 +143,15 @@ sealed class MapSession {
             Apply(result);
         }
         if(poll || Restarted) {
+#if QUEENS_NATIVE
+            Schedule(player.Point);
+#else
             if(!trail.Available)OpenPending();
             if(trail.Available) {
                 Flush();Bind();
                 Schedule(player.Point);
             }
+#endif
         }
         redraw|=State.Update(feed,player.Loot,now);
         redraw|=trail.Expire(now);

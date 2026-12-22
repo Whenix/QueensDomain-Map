@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <RuntimeFrameworkVersion>10.0.16</RuntimeFrameworkVersion>
+    <PublishAot>true</PublishAot>
+    <NativeLib>Shared</NativeLib>
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);QUEENS_NATIVE</DefineConstants>
+    <Product>QueensDomain-Map</Product>
+    <Company>whenix</Company>
+    <Copyright>Copyright (c) 2026 whenix</Copyright>
+    <Version>1.6.2-dev.3</Version>
+    <FileVersion>1.6.2.3</FileVersion>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/*.cs" Exclude="../../src/Hud.cs;../../src/LootPrompt.cs;../../src/AssemblyInfo.cs" />
+    <KnownILCompilerPack Update="Microsoft.DotNet.ILCompiler" ILCompilerPackVersion="$(RuntimeFrameworkVersion)" />
+    <PackageReference Include="System.Drawing.Common" Version="$(RuntimeFrameworkVersion)" />
+  </ItemGroup>
+</Project>

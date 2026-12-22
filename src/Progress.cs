@@ -30,6 +30,9 @@ sealed class Progress {
     public readonly HashSet<string> Unlocked=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     static IEnumerable<FileInfo> Files() {
         string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),@"QueensDomain\Saved\SaveGames");
+        return Files(root);
+    }
+    internal static IEnumerable<FileInfo> Files(string root) {
         if(!Directory.Exists(root))return Enumerable.Empty<FileInfo>();
         return new DirectoryInfo(root).GetFiles("World*.sav",SearchOption.AllDirectories).OrderByDescending(f=>f.LastWriteTimeUtc);
     }

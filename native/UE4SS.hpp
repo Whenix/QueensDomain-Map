@@ -13,6 +13,8 @@ class FProperty;
 class FName {
 public:
     RC_UE4SS_API bool Equals(const FName&) const;
+    RC_UE4SS_API bool operator==(const wchar_t*);
+    RC_UE4SS_API std::wstring ToString();
 };
 class UObjectBase {
 public:
@@ -22,18 +24,29 @@ public:
 class UObject : public UObjectBase {
 public:
     RC_UE4SS_API bool IsUnreachable();
+    RC_UE4SS_API UFunction* GetFunctionByNameInChain(const wchar_t*);
     RC_UE4SS_API FProperty* GetPropertyByNameInChain(const wchar_t*);
     RC_UE4SS_API void* GetValuePtrByPropertyNameInChain(const wchar_t*);
     RC_UE4SS_API void ProcessEvent(UFunction*,void*);
 };
+struct FWeakObjectPtr {
+    int32_t index, serial;
+    RC_UE4SS_API explicit FWeakObjectPtr(const UObject*);
+    RC_UE4SS_API UObject* Get() const;
+};
+static_assert(sizeof(FWeakObjectPtr)==8);
 class UStruct : public UObject {
 public:
     RC_UE4SS_API int GetStructureSize() const;
+    RC_UE4SS_API FProperty* GetFirstProperty();
 };
 class UClass : public UStruct {};
 class UFunction : public UStruct {
 public:
     RC_UE4SS_API unsigned short& GetParmsSize();
+    RC_UE4SS_API unsigned char& GetNumParms();
+    RC_UE4SS_API unsigned short& GetReturnValueOffset();
+    RC_UE4SS_API FProperty* GetReturnProperty();
 };
 class FFieldClassVariant {
     void* container;
@@ -47,6 +60,7 @@ public:
 class FProperty : public FField {
 public:
     RC_UE4SS_API int& GetElementSize();
+    RC_UE4SS_API int GetOffset_ForInternal() const;
 };
 class FObjectPropertyBase : public FProperty {
 public:
@@ -60,6 +74,41 @@ class FBoolProperty : public FProperty {
 public:
     RC_UE4SS_API static FFieldClassVariant StaticClass();
     RC_UE4SS_API bool GetPropertyValueInContainer(const void*,int);
+};
+class FIntProperty : public FProperty {
+public:
+    RC_UE4SS_API static FFieldClassVariant StaticClass();
+};
+class FNameProperty : public FProperty {
+public:
+    RC_UE4SS_API static FFieldClassVariant StaticClass();
+};
+class UScriptStruct;
+template<class T> class TObjectPtr { public: T* ptr; };
+class FStructProperty : public FProperty {
+public:
+    RC_UE4SS_API static FFieldClassVariant StaticClass();
+    RC_UE4SS_API TObjectPtr<UScriptStruct>& GetStruct();
+};
+struct FScriptSetLayout {
+    int hashNext, hashIndex, size, sparseAlignment, sparseSize;
+};
+struct FScriptMapLayout {
+    int valueOffset;
+    FScriptSetLayout set;
+};
+class FMapProperty : public FProperty {
+public:
+    RC_UE4SS_API static FFieldClassVariant StaticClass();
+    RC_UE4SS_API FProperty*& GetKeyProp();
+    RC_UE4SS_API FProperty*& GetValueProp();
+    RC_UE4SS_API FScriptMapLayout& GetMapLayout();
+};
+class FSetProperty : public FProperty {
+public:
+    RC_UE4SS_API static FFieldClassVariant StaticClass();
+    RC_UE4SS_API FProperty*& GetElementProp();
+    RC_UE4SS_API FScriptSetLayout& GetSetLayout();
 };
 class Version {
 public:

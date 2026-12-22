@@ -33,6 +33,7 @@ sealed class TrailData {
     }
 }
 
+#if !QUEENS_NATIVE
 // Only this class knows the on-disk representation. Each record is a tag and three floats.
 sealed class TrailStore {
     public readonly string DirectoryPath;
@@ -86,4 +87,5 @@ sealed class TrailStore {
         try {File.Delete(FilePath(slot));}catch(IOException){}catch(UnauthorizedAccessException){}
     }
 }
+#endif
 }

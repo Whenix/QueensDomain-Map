@@ -7,9 +7,10 @@ using System.Text.RegularExpressions;
 
 namespace QueensMap {
 sealed class LootPreferences {
-    readonly string path,miniPreference;
     public bool Confirmed,Enabled;
     public ItemGroup Items=ItemGroup.Containers;
+#if !QUEENS_NATIVE
+    readonly string path,miniPreference;
     public bool MiniNoSpoilers=>File.Exists(miniPreference);
     public LootPreferences(string directory) {
         path=Path.Combine(directory,"loot.settings");
@@ -46,20 +47,25 @@ sealed class LootPreferences {
             return true;
         } catch(Exception e) when(e is IOException || e is UnauthorizedAccessException){return false;}
     }
+#endif
 }
 
 // Only the identifiers used by map hints are written here, never player progress.
 sealed class LootFeed : IDisposable {
-    readonly string path;
     readonly World world;
     public IReadOnlyDictionary<string,int> Indices {get;private set;}
     byte[] session;
     int namedStart;
     public const int MaxBytes=3072;
+#if QUEENS_NATIVE
+    public LootFeed(World world) {this.world=world;}
+#else
+    readonly string path;
     public LootFeed(World world,string directory) {
         this.world=world;
         path=Path.Combine(directory,"loot-watch.bin");
     }
+#endif
     public bool Enable() {
         var npcs=world.Marks.OfType<Npc>().ToArray();
         var ids=world.Marks.Where(m=>m.IsLoot).SelectMany(m=>m.Contents==null?
@@ -74,6 +80,7 @@ sealed class LootFeed : IDisposable {
         if(ids.Length+names.Length+16>MaxBytes || names.Sum(n=>n.Length+1)>4096)names=Array.Empty<string>();
         var nonce=Guid.NewGuid().ToByteArray();
         try {
+#if !QUEENS_NATIVE
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             using(var output=new BinaryWriter(new FileStream(path,FileMode.Create,FileAccess.Write,FileShare.None))) {
                 output.Write(nonce);
@@ -84,6 +91,7 @@ sealed class LootFeed : IDisposable {
                 foreach(var id in ids)foreach(var hex in id.Split('-'))output.Write(Convert.ToByte(hex,16));
                 foreach(var name in names)output.Write(Encoding.ASCII.GetBytes(name+"\0"));
             }
+#endif
             var indices=new Dictionary<string,int>(ids.Length+names.Length,StringComparer.OrdinalIgnoreCase);
             for(int i=0;i<ids.Length;i++)indices.Add(ids[i],16+i);
             namedStart=16+ids.Length;
@@ -101,7 +109,18 @@ sealed class LootFeed : IDisposable {
     }
     public void Dispose() {
         session=null;Indices=null;
+#if !QUEENS_NATIVE
         try {File.Delete(path);}catch(IOException){}catch(UnauthorizedAccessException){}
+#endif
     }
+#if QUEENS_NATIVE
+    public LootSample Snapshot(ReadOnlySpan<byte> flags,int tick) {
+        if(session==null || flags.Length!=Indices.Count)return null;
+        var bytes=new byte[16+flags.Length];
+        session.CopyTo(bytes,0);
+        flags.CopyTo(bytes.AsSpan(16));
+        return Valid(bytes)?new LootSample(bytes,tick):null;
+    }
+#endif
 }
 }

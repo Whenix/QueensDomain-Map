@@ -3,7 +3,13 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Numerics;
+#if QUEENS_NATIVE
+using Control=QueensMap.MapSurface;
+using Button=QueensMap.SurfaceButton;
+using TextRenderer=QueensMap.SurfaceText;
+#else
 using System.Windows.Forms;
+#endif
 using static QueensMap.MapArt;
 
 namespace QueensMap {
@@ -46,13 +52,22 @@ sealed class VoxelView:Control {
         if(!Capture)Cursor=Cursors.Default;
     }
     public VoxelView(MapArt source,Terrain3D scene,Action flat,Action fold,Action<V> pin) {
-        art=source;Scene=scene;this.pin=pin;Dock=DockStyle.Fill;DoubleBuffered=true;ResizeRedraw=true;BackColor=Sea;
+        art=source;Scene=scene;this.pin=pin;
+#if QUEENS_NATIVE
+        Button Add(string title,Action action) {
+            var button=new Button(title,action);
+            Controls.Add(button);
+            return button;
+        }
+#else
+        Dock=DockStyle.Fill;DoubleBuffered=true;ResizeRedraw=true;BackColor=Sea;
         AccessibleName="3D 地图";
         Button Add(string title,Action action) {
             var button=Explorer.MapButton(title,0,9,88);
             button.Click+=(s,e)=>{action();if(!IsDisposed){Focus();Invalidate();}};
             Controls.Add(button);return button;
         }
+#endif
         depthMode=Add("",()=>{
             if(Scene.Range.Automatic)Scene.Range.Manual();
             else Scene.Range.Reset();
@@ -65,7 +80,10 @@ sealed class VoxelView:Control {
         Add("回到位置",ResetView);
         Add("收起  M",fold);
         var toggle=Add("2D 地图",flat);
-        toggle.ForeColor=Gold;toggle.FlatAppearance.BorderColor=Gold;
+        toggle.ForeColor=Gold;
+#if !QUEENS_NATIVE
+        toggle.FlatAppearance.BorderColor=Gold;
+#endif
         Home();
     }
     void UpdateDepthMode() {

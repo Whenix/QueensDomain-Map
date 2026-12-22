@@ -3,17 +3,16 @@
 #define NOMINMAX
 #include <Windows.h>
 #include "UE4SS.hpp"
-#include "Map.hpp"
+#include "Presenter.hpp"
+#include "Progress.hpp"
+#include <cmath>
 #include <atomic>
-#include <condition_variable>
 #include <cstring>
 #include <optional>
-#include <thread>
 
 namespace {
 using namespace RC::Unreal;
 using namespace qm;
-using namespace std::chrono_literals;
 
 void log(const wchar_t* message) noexcept {
     OutputDebugStringW(message);
@@ -41,61 +40,6 @@ bool compatibleLoader() {
         std::wstring_view(static_cast<const wchar_t*>(value),size-1)==L"fc089fb5";
 }
 
-// A worker owns the PAK and geometry. It receives numbers only, never game objects.
-class Landscape {
-    std::mutex lock;
-    std::condition_variable changed;
-    View requested{}, ready{};
-    Mesh next;
-    bool pending = false, closing = false;
-    std::thread worker;
-
-    void run(const std::filesystem::path& pak) noexcept {
-        try {
-            Terrain terrain;
-            if (!terrain.load(pak)) {
-                log(L"[QueensMapNative] Cannot read level navigation.\n");
-                return;
-            }
-            Mesh scratch;
-            std::unique_lock guard(lock);
-            while (true) {
-                changed.wait(guard,[&]{return pending || closing;});
-                if (closing) return;
-                const auto v = requested;
-                pending = false;
-                guard.unlock();
-                landscape(terrain,v,scratch);
-                guard.lock();
-                next.swap(scratch);
-                ready = v;
-                changed.wait_for(guard,50ms,[&]{return closing;});
-            }
-        } catch (...) { log(L"[QueensMapNative] Map worker stopped.\n"); }
-    }
-public:
-    explicit Landscape(const std::filesystem::path& pak) : worker(&Landscape::run,this,pak) {}
-    ~Landscape() {
-        { std::lock_guard guard(lock); closing=true; }
-        changed.notify_one();
-        worker.join();
-    }
-    void update(const View& v, View& displayed, Mesh& mesh) {
-        std::unique_lock guard(lock,std::try_to_lock);
-        if (!guard) return;
-        if (!requested.matches(v,.15f)) {
-            requested = v;
-            pending = true;
-            changed.notify_one();
-        }
-        if (!next.empty()) {
-            displayed = ready;
-            mesh.swap(next);
-            next.clear();
-        }
-    }
-};
-
 template<class T>
 T* find(const wchar_t* path) {
     return static_cast<T*>(UObjectGlobals::StaticFindObject_InternalSlow(nullptr,nullptr,path,false));
@@ -117,13 +61,7 @@ bool flag(UObject* owner,const wchar_t* name) {
 
 struct Size { int width, height; };
 struct Rotation { float pitch,yaw,roll; };
-struct Draw {
-    UObject* texture;
-    Face* data;
-    int count, capacity;
-    ~Draw() { if (data) FMemory::Free(data); }
-};
-static_assert(sizeof(Draw)==24);
+struct Point { float x,y,z; };
 
 // Keep references only to the permanent Engine classes and functions.
 struct Engine {
@@ -137,12 +75,14 @@ struct Engine {
     UFunction* paused = find<UFunction>(L"/Script/Engine.GameplayStatics:IsGamePaused");
     UFunction* dilation = find<UFunction>(L"/Script/Engine.GameplayStatics:GetGlobalTimeDilation");
 
+    Presenter presenter{find<UObject>(L"/Script/Engine.Default__KismetRenderingLibrary"),
+        find<UFunction>(L"/Script/Engine.KismetRenderingLibrary:ImportBufferAsTexture2D"),triangles};
+
     bool valid() const {
         return hud && event && event->GetParmsSize()==sizeof(Size) &&
             location && location->GetParmsSize()==sizeof(Point) &&
             rotation && rotation->GetParmsSize()==sizeof(Rotation) &&
-            face && face->GetStructureSize()==sizeof(Face) &&
-            triangles && triangles->GetParmsSize()==sizeof(Draw) &&
+            face && face->GetStructureSize()==96 && presenter.valid() &&
             statics && paused && paused->GetParmsSize()>=9 && paused->GetParmsSize()<=16 &&
             dilation && dilation->GetParmsSize()>=12 && dilation->GetParmsSize()<=16;
     }
@@ -156,64 +96,88 @@ struct Engine {
         auto current = object(pawn,L"CurrentGameMenu");
         return current && flag(current,L"IsOpen");
     }
-    void draw(UObject* canvas, const Mesh& base, const Mesh& marks) const {
-        const auto n = base.size()+marks.size();
-        if (!n || n>50000) return;
-        Draw args{nullptr,static_cast<Face*>(FMemory::Malloc(n*sizeof(Face),16)),int(n),int(n)};
-        if (!args.data) return;
-        std::memcpy(args.data,base.data(),base.size()*sizeof(Face));
-        std::memcpy(args.data+base.size(),marks.data(),marks.size()*sizeof(Face));
-        canvas->ProcessEvent(triangles,&args);
-    }
-};
-
-struct Controls {
-    std::atomic_bool expanded{}, visible{true};
-    std::atomic_int zoom{1};
 };
 
 struct Session {
     Engine ue;
-    std::shared_ptr<Controls> keys;
-    std::optional<Landscape> terrain;
-    View displayed{};
-    Mesh base, marks;
-    PlayerMark player;
-    uintptr_t lastPawn = 0;
-    uint64_t lastTime = 0;
+    std::filesystem::path pak;
+    std::optional<Worker> worker;
+    Input input;
+    LiveProgress progress;
+    std::shared_ptr<const Surface> displayed;
+    Point position{};
+    Rotation rotation{};
+    uint32_t subscription{};
+    bool consent=false, accepting=false, cancelPending=false;
     std::atomic_bool disabled{};
 
     void render(UObject* hud,Size size) {
-        const auto now = GetTickCount64();
-        auto pc = object(hud,L"PlayerOwner");
-        auto pawn = pc ? object(pc,L"Pawn") : nullptr;
-        auto canvas = object(hud,L"Canvas");
-        if (!pawn || !canvas || !keys->visible || ue.menu(pc,pawn)) {
-            player.reset();
+        const auto now=GetTickCount64();
+        auto pc=object(hud,L"PlayerOwner");
+        auto pawn=pc ? object(pc,L"Pawn") : nullptr;
+        auto canvas=object(hud,L"Canvas");
+        if (size.width<480 || size.height<360 || size.width>16384 || size.height>16384) {
+            input.poll(0,0,false,false);
+            cancelPending=true;
+            accepting=false;
             return;
         }
-        const auto identity = reinterpret_cast<uintptr_t>(pawn);
-        if (identity!=lastPawn || now-lastTime>500) player.reset();
-        lastPawn=identity;
-        lastTime=now;
-        Point p{};
-        Rotation r{};
-        pawn->ProcessEvent(ue.location,&p);
-        pc->ProcessEvent(ue.rotation,&r);
-        const bool expanded = keys->expanded;
-        constexpr float ranges[] = {45,90,180};
-        const View v{{p.y*.01f,-p.x*.01f,p.z*.01f},size.width,size.height,
-                     expanded,expanded ? ranges[keys->zoom.load()] : 45};
-        if (!v.valid() || !(std::abs(r.yaw)<100000)) { player.reset(); return; }
-        terrain->update(v,displayed,base);
-        if (!displayed.matches(v,3.f) || base.empty()) return;
-        player.draw(v,r.yaw,now,marks);
-        ue.draw(canvas,base,marks);
+        Sample sample{};
+        sample.width=size.width;
+        sample.height=size.height;
+        if (displayed && displayed->subscription!=subscription) {
+            subscription=displayed->subscription;
+            consent=displayed->keys && progress.watch(*displayed->keys);
+        }
+        if (pawn) {
+            // Sample the position and save identity together, even when a pawn
+            // is reused across a reload. Never append a new point to an old slot.
+            if (progress.due(pawn,now)) {
+                position={}; rotation={};
+                pawn->ProcessEvent(ue.location,&position);
+                pc->ProcessEvent(ue.rotation,&rotation);
+            }
+            const auto& p=position;
+            if (!(std::abs(p.x)<200000 && std::abs(p.y)<200000 && std::abs(p.z)<100000 &&
+                  std::abs(rotation.yaw)<100000 && p.x*p.x+p.y*p.y+p.z*p.z>100)) pawn=nullptr;
+            sample.x=p.x; sample.y=p.y; sample.z=p.z; sample.yaw=rotation.yaw;
+        }
+        if (!worker && !pawn) return;
+        if (!worker) worker.emplace(pak);
+        const bool responsive=displayed && now-displayed->heartbeat<500 &&
+            displayed->viewportWidth==size.width && displayed->viewportHeight==size.height;
+        const auto& live=progress.sample(pawn,now,consent && responsive);
+        sample.state=!pawn ? 2 : (!canvas || ue.menu(pc,pawn) ? 1 : 0);
+        const bool active=sample.state==0;
+        if (live.dekanima) sample.state|=8;
+        sample.generation=live.generation;
+        sample.slot=live.slot;
+        sample.subscription=subscription;
+        sample.flagAge=live.flags.empty() ? 0 : int(now-live.updated);
+        const bool ready=active && accepting && responsive &&
+                         displayed->generation==live.generation;
+        auto events=input.poll(size.width,size.height,ready,ready && displayed->expanded,
+                               displayed ? displayed->shortcut : VK_OEM_COMMA);
+        if (cancelPending || (!responsive && displayed && displayed->expanded)) {
+            events={{InputEvent::Cancel}};
+            cancelPending=false;
+        }
+        displayed=worker->update(sample,events,live.flags);
+        accepting=active && displayed && displayed->generation==live.generation &&
+                  displayed->viewportWidth==size.width && displayed->viewportHeight==size.height &&
+                  GetTickCount64()-displayed->heartbeat<500;
+        if (accepting && displayed->visible &&
+            !ue.presenter.present(hud,canvas,size.width,size.height,*displayed,now)) {
+            accepting=false;
+            input.poll(0,0,false,false);
+            if (displayed->expanded)
+                worker->update(sample,{{InputEvent::Cancel}},live.flags);
+        }
     }
 
     void event(UObject* hud,UFunction* fn,void* params) noexcept {
         // Blueprint overrides have their own UFunction but share the engine event's name.
-        if (!fn || !params || !hud) return;
+        if (disabled || !fn || !params || !hud) return;
         try {
             if (fn!=ue.event && !fn->GetNamePrivate().Equals(ue.event->GetNamePrivate())) return;
             if (!IsInGameThread() || disabled || fn->GetParmsSize()!=sizeof(Size) || !hud->IsA(ue.hud)) return;
@@ -229,13 +193,13 @@ struct Session {
 
 class NativeMap final : public RC::CppUserModBase {
     std::optional<uint64_t> hook;
-    std::shared_ptr<Controls> keys = std::make_shared<Controls>();
+    std::shared_ptr<Session> session;
 public:
     NativeMap() {
         ModName=L"QueensMapNative";
         ModAuthors=L"whenix";
-        ModVersion=L"1.6.2-dev";
-        ModDescription=L"Queen's Domain native HUD prototype";
+        ModVersion=L"1.6.2-dev.3";
+        ModDescription=L"Queen's Domain native 2D / 3D HUD";
     }
     void on_unreal_init() override {
         if (hook || !Version::IsEqual(4,27) || !RC::UE4SSRuntime::IsProcessEventAvailable()) return;
@@ -245,32 +209,36 @@ public:
             if (!n || n>=32768) return;
             const std::filesystem::path exe(path);
             if (exe.filename()!=L"QueensDomain-Win64-Shipping.exe") return;
-            auto session = std::make_shared<Session>();
+            session=std::make_shared<Session>();
             if (!session->ue.valid()) {
                 log(L"[QueensMapNative] Incompatible HUD or Canvas signatures.\n");
                 return;
             }
-            session->keys = keys;
-            session->terrain.emplace(exe.parent_path()/L"../../Content/Paks/QueensDomain-WindowsNoEditor.pak");
+            session->pak=exe.parent_path()/L"../../Content/Paks/QueensDomain-WindowsNoEditor.pak";
             const auto id=Hook::RegisterProcessEventPostCallback(
-                [session](auto&,UObject* hud,UFunction* fn,void* params){session->event(hud,fn,params);},
+                [weak=std::weak_ptr(session)](auto&,UObject* hud,UFunction* fn,void* params){
+                    if (auto current=weak.lock()) current->event(hud,fn,params);
+                },
                 {false,false,ModName,L"ReceiveDrawHUD"});
             if (id==Hook::ERROR_ID) {
                 log(L"[QueensMapNative] Cannot register HUD callback.\n");
                 return;
             }
             hook=id;
-            using RC::Input::Key;
-            register_keydown_event(Key::M,[k=keys]{ k->expanded=!k->expanded; });
-            register_keydown_event(Key::ESCAPE,[k=keys]{ k->expanded=false; });
-            register_keydown_event(Key::F8,[k=keys]{ k->visible=!k->visible; });
-            register_keydown_event(Key::ADD,[k=keys]{ if (k->expanded && k->zoom>0) --k->zoom; });
-            register_keydown_event(Key::SUBTRACT,[k=keys]{ if (k->expanded && k->zoom<2) ++k->zoom; });
         } catch (...) { log(L"[QueensMapNative] Initialization failed.\n"); }
     }
     ~NativeMap() override {
-        if (hook && !Hook::UnregisterCallback(*hook))
-            log(L"[QueensMapNative] Could not unregister HUD callback.\n");
+        if (!hook) return;
+        session->disabled=true;
+        bool removed=false;
+        try { removed=Hook::UnregisterCallback(*hook); } catch (...) {}
+        if (!removed || session.use_count()>1) {
+            // A queued or retained callback still needs its code after UE4SS unloads us.
+            HMODULE keep{};
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                reinterpret_cast<LPCWSTR>(&compatibleLoader),&keep);
+            log(L"[QueensMapNative] Outstanding HUD callback. Restart before replacing the DLL.\n");
+        }
     }
 };
 }

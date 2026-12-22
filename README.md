@@ -1,6 +1,6 @@
 # QueensMap · 女王魔域地图
 
-> **当前分支在开发原生 DLL 版。** [游戏内地图的进度和构建方法](native/README.md)见 `native/`。目前已实现局部地形、朝向和短时足迹，尚未完成实机验证。下文的下载链接、界面和功能说明适用于 [EXE 稳定版](https://github.com/Whenix/QueensDomain-Map/tree/main)。
+> **当前分支是游戏内 DLL 开发版。** 2D 和 3D 地图、寻路、地标、NPC 和物品提示已接入 UE4SS。足迹、手动标记和偏好只保存在内存中。请先看 [DLL 版的操作、构建和切换说明](native/README.md)。实际游戏中的显示、输入和帧率还需验证。下文的下载、安装和记录保存说明适用于 [EXE 稳定版](https://github.com/Whenix/QueensDomain-Map/tree/main)。
 
 在《女王魔域》里按 **M** 打开可拖动的大地图，再按一次回到右上角的小地图。地图显示角色朝向、附近楼层、升降机和走过的路。
 

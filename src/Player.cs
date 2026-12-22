@@ -28,6 +28,7 @@ class Pose {
     public bool Valid => World.Valid(Point) && Math.Abs(Yaw)<100000;
 }
 
+#if !QUEENS_NATIVE
 class Game {
     public const string ProcessName="QueensDomain-Win64-Shipping";
     public Process Process;
@@ -128,4 +129,5 @@ class Receiver {
         }
     }
 }
+#endif
 }

@@ -1,6 +1,8 @@
 using System;
 using System.Drawing;
+#if !QUEENS_NATIVE
 using System.Windows.Forms;
+#endif
 
 namespace QueensMap {
 // Use the game client before the map margins. Keep the same layout on ultrawide
@@ -15,10 +17,12 @@ readonly struct UiScale {
     public Point Units(Point p)=>new Point((int)Math.Floor(p.X/Factor),(int)Math.Floor(p.Y/Factor));
     public PointF Units(PointF p)=>new PointF(p.X/Factor,p.Y/Factor);
     public void Apply(Graphics g)=>g.ScaleTransform(Factor,Factor);
+#if !QUEENS_NATIVE
     public void SetFont(Control control,Font original) {
         var old=control.Font;
         control.Font=Factor==1?original:new Font(original.FontFamily,original.Size*Factor,original.Style,GraphicsUnit.Pixel);
         if(old!=original)old.Dispose();
     }
+#endif
 }
 }

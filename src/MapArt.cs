@@ -187,7 +187,8 @@ sealed class MapArt : IDisposable {
         bool floorChanged=rangeChanged || lastFloor!=FloorZ || lastMode!=LimitToFloor || lastWorld!=WorldView;
         var state=g.Save();
         try {
-            g.ResetTransform();
+            // Only the oversampled minimap needs its scale removed. Keep the HUD sidebar offset.
+            if(Mini)g.ResetTransform();
             bool redrawTrail=cacheTrail?rangeChanged || !TrailMatches(floorChanged):cachedCount!=0;
             g.CompositingMode=CompositingMode.SourceCopy;
             var offset=Mini && cacheTrail?PrepareMini(floorChanged,redrawTrail):
@@ -887,7 +888,8 @@ sealed class MapArt : IDisposable {
             // WinForms double buffering can report IsIdentity=false for an identity matrix.
             var m=transform.Elements;
             float factor=Mini?2:1;
-            if(cache && m[0]==factor && m[3]==factor && m[1]==0 && m[2]==0 && m[4]==0 && m[5]==0)start=CachedGround(g,dense);
+            bool positioned=!Mini || (m[4]==0 && m[5]==0);
+            if(cache && positioned && m[0]==factor && m[3]==factor && m[1]==0 && m[2]==0)start=CachedGround(g,dense);
             else Ground(g,bands[0],0,0,Size.Height);
         }
         g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;

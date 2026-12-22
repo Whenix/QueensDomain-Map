@@ -8,10 +8,8 @@ using V=Vector3;
 
 sealed class Trail {
     public const int LifetimeMs=10000;
-    readonly TrailStore store;
     TrailData data=new TrailData();
-    bool gap=true,dirty;
-    public string DirectoryPath=>store.DirectoryPath;
+    bool gap=true;
     public bool Keep {get;private set;}
     public bool Available {get;private set;}=true;
     readonly List<(V point,int tick)> recent=new List<(V,int)>();
@@ -20,6 +18,20 @@ sealed class Trail {
     public IReadOnlyList<Landmark> Pins=>data.Pins;
     // Appends preserve the cached prefix. Replacement or eviction invalidates it.
     public int Revision {get;private set;}
+#if QUEENS_NATIVE
+    public Trail() {Samples=data.Samples.AsReadOnly();}
+    public void Reset() {
+        recent.Clear();
+        gap=true;
+        data=new TrailData();
+        Samples=data.Samples.AsReadOnly();
+        Revision++;
+    }
+    public void ToggleLength() {Keep=!Keep;gap=true;}
+#else
+    readonly TrailStore store;
+    bool dirty;
+    public string DirectoryPath=>store.DirectoryPath;
     public string Slot {get;private set;}
     public Trail(string directory,bool? keep=null) {
         store=new TrailStore(directory);
@@ -31,6 +43,7 @@ sealed class Trail {
         Keep=value;gap=true;
         return store.SetKeep(value);
     }
+#endif
     public void Break() => gap=true;
     public bool Expire(int now) {
         int count=0;
@@ -45,7 +58,7 @@ sealed class Trail {
     public void Add(V pos)=>Add(pos,Environment.TickCount);
     public void Add(V pos,int now) {
         if(!Available)return;
-        // Recent points are memory-only. The persistent track never receives them retroactively.
+        // Switching to the longer trail never copies the recent points retroactively.
         float d=Recent.Count==0?0:V.Distance(Recent[Recent.Count-1].point,pos);
         if(!gap && Recent.Count>0 && d<.85f)return;
         if(Recent.Count>0 && (gap || d>10))recent.Add((V.Zero,now));
@@ -58,18 +71,29 @@ sealed class Trail {
             if(!split && distance<.85f)return;
             if(split || distance>10)data.Samples.Add(V.Zero);
         }
-        data.Samples.Add(pos);dirty=true;
+        data.Samples.Add(pos);
+#if !QUEENS_NATIVE
+        dirty=true;
+#endif
         if(data.Trim())Revision++;
     }
     public bool Pin(V pos) {
-        if(!Available || Slot==null || (!World.Valid(pos) && pos!=V.Zero))return false;
+#if !QUEENS_NATIVE
+        if(!Available || Slot==null)return false;
+#endif
+        if(!World.Valid(pos) && pos!=V.Zero)return false;
         var near=data.Pins.FirstOrDefault(x=>V.DistanceSquared(x.Point,pos)<9);
         if(near!=null)data.Pins.Remove(near);
         else if(data.Pins.Count<512)data.AddPin(pos);
         else return false;
+#if QUEENS_NATIVE
+        return true;
+#else
         dirty=true;
         return Save();
+#endif
     }
+#if !QUEENS_NATIVE
     public void Pause() {
         recent.Clear();gap=true;Available=false;
     }
@@ -108,5 +132,6 @@ sealed class Trail {
         if(!store.Write(Slot,data))return false;
         dirty=false;return true;
     }
+#endif
 }
 }
